@@ -1,4 +1,4 @@
-import { escHtml, formatThroughput, orderPortsPhysical, renderLogChanges } from './display.js';
+import { escHtml, formatThroughput, orderPortsPhysical, renderLogChanges, renderPortTags } from './display.js';
 import { renderSpeedChart, formatChartVal } from './speedChart.js';
 import { KBPS_PER_MBPS } from './rateLimits.js';
 import { describePortRates } from './policyRates.js';
@@ -1573,7 +1573,7 @@ async function loadLogs() {
 function renderLogs() {
   const tbody = document.getElementById('logs-tbody');
   if (state.logs.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">暂无执行日志</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">暂无执行日志</td></tr>';
     return;
   }
 
@@ -1587,29 +1587,29 @@ function renderLogs() {
 
   tbody.innerHTML = state.logs
     .map((l) => {
-      let detailHtml = '';
-      if (l.status === 'success' && Array.isArray(l.changes) && l.changes.length > 0) {
-        const prefix = l.summary ? `<div style="font-weight:500;margin-bottom:3px;">${escHtml(l.summary)}</div>` : '';
-        detailHtml = `${prefix}<div class="change-list">${renderLogChanges(l.changes)}</div>`;
-      } else if (l.status === 'success' && l.summary) {
-        detailHtml = `<div style="font-size:12.5px;">${escHtml(l.summary)}</div>`;
-      } else if (l.error) {
-        detailHtml = `<div class="error-text">${escHtml(l.error)}</div>`;
-      } else {
-        detailHtml = `<span class="muted">端口 ${(l.ports || []).join(', ')}</span>`;
-      }
+      const success = l.status === 'success';
+      const changed = success && Array.isArray(l.changes) && l.changes.length > 0;
+      const summary = success ? l.summary : l.error;
+      const detailHtml = changed
+        ? renderLogChanges(l.changes, l)
+        : `<div class="policy-target-line log-message">
+            <div class="policy-device">${escHtml(l.deviceName || l.deviceIndex)}
+              ${l.ports?.length ? renderPortTags(l.ports) : ''}
+            </div>
+            <div class="${success ? 'muted' : 'error-text'}">${escHtml(summary || '—')}</div>
+          </div>`;
 
       return `
-        <tr>
-          <td style="font-variant-numeric:tabular-nums;">${formatTimeShort(l.timestamp)}</td>
-          <td><span class="pill pill-keep">${escHtml(triggerLabels[l.triggerType] || l.triggerType)}</span></td>
-          <td>
-            <div style="font-weight:600;">${escHtml(l.policyName || '手动限速')}</div>
-            <div class="muted">${escHtml(l.deviceName || l.deviceIndex)}</div>
+        <tr class="log-row">
+          <td class="log-time">${formatTimeShort(l.timestamp)}</td>
+          <td class="log-trigger"><span class="pill pill-keep">${escHtml(triggerLabels[l.triggerType] || l.triggerType)}</span></td>
+          <td class="log-name">${escHtml(l.policyName || '手动限速')}</td>
+          <td class="log-detail" colspan="2">
+            ${changed && summary ? `<div class="log-summary">${escHtml(summary)}</div>` : ''}
+            ${detailHtml}
           </td>
-          <td>${detailHtml}</td>
-          <td class="muted">${l.durationMs != null ? `${l.durationMs}ms` : '—'}${l.attempts > 1 ? ` (${l.attempts}次)` : ''}</td>
-          <td><span class="pill ${l.status === 'success' ? 'pill-ok' : 'pill-err'}">${l.status === 'success' ? '成功' : '失败'}</span></td>
+          <td class="log-duration muted">${l.durationMs != null ? `${escHtml(l.durationMs)}ms` : '—'}${l.attempts > 1 ? ` <span>${escHtml(l.attempts)} 次</span>` : ''}</td>
+          <td class="log-result"><span class="pill ${success ? 'pill-ok' : 'pill-err'}">${success ? '成功' : '失败'}</span></td>
         </tr>
       `;
     })

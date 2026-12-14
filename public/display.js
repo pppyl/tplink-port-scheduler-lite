@@ -15,21 +15,60 @@ export function formatThroughput(kbps) {
   return `${kbps} Kbps`;
 }
 
-// Group only identical before/after descriptions within one execution.
-export function renderLogChanges(changes) {
-  const rate = (value) => value > 0 ? `${Number(value)} Mbps` : '不限速';
+export function renderPortTags(ports) {
+  return `<div class="port-tags">${ports.map((id) =>
+    `<span class="pill pill-port">端口${escHtml(id)}</span>`
+  ).join('')}</div>`;
+}
+
+// Keep each pair on the same grid row as its ports, even when the tags wrap.
+export function renderPortRateGrid(deviceName, groups, renderRate) {
+  const rows = groups.map(({ ports, ingress, egress }) => `
+    <div class="policy-target-line policy-rate-group">
+      ${renderPortTags(ports)}
+      <div class="policy-rates">${renderRate(ingress, '入口')}${renderRate(egress, '出口')}</div>
+    </div>`).join('');
+  return `<div class="policy-target-line">
+    <div class="policy-device">${escHtml(deviceName)}</div>
+    <div class="policy-rates rate-head"><span>入口</span><span>出口</span></div>
+  </div>${rows}`;
+}
+
+function logRate(before, after, setting) {
+  const previous = before == null ? null : Number(before);
+  const target = after == null ? null : Number(after);
+  return { previous, target, keep: setting?.mode === 'keep' && previous === target };
+}
+
+// Keep different starting rates separate even when their targets are equal.
+export function groupLogChanges(changes, log = {}) {
   const groups = new Map();
   for (const change of changes) {
-    const ingress = `入口 ${rate(change.previousIngressMbps)} → <strong>${rate(change.targetIngressMbps)}</strong>`;
-    const egress = `出口 ${rate(change.previousEgressMbps)} → <strong>${rate(change.targetEgressMbps)}</strong>`;
-    const detail = `${ingress} ｜ ${egress}`;
-    if (!groups.has(detail)) groups.set(detail, new Set());
-    groups.get(detail).add(String(change.portId));
+    const id = String(change.portId);
+    const pair = log.portRates?.[id] ?? log;
+    const ingress = logRate(change.previousIngressMbps, change.targetIngressMbps, pair.ingress);
+    const egress = logRate(change.previousEgressMbps, change.targetEgressMbps, pair.egress);
+    const key = JSON.stringify([ingress, egress]);
+    if (!groups.has(key)) groups.set(key, { ports: new Set(), ingress, egress });
+    groups.get(key).ports.add(id);
   }
-  return [...groups].map(([detail, ids]) => {
-    const ports = [...ids].sort((a, b) => Number(a) - Number(b)).join('、');
-    return `<div>端口${escHtml(ports)}：${detail}</div>`;
-  }).join('');
+  return [...groups.values()].map(({ ports, ...rates }) => ({
+    ports: [...ports].sort((a, b) => Number(a) - Number(b)), ...rates,
+  }));
+}
+
+function renderLogRate({ previous, target, keep }, direction) {
+  const rate = (value) => value == null ? '—' : value === 0 ? '不限速' : `${value} Mbps`;
+  const title = `${direction} ${rate(previous)} → ${rate(target)}`;
+  const mode = keep || target == null ? 'keep' : target === 0 ? 'unlimited' : 'limit';
+  const to = `<span class="pill pill-${mode}">${keep ? '保持不变' : rate(target)}</span>`;
+  const from = previous === target ? '' :
+    `<span class="log-before">${rate(previous)}</span><span class="log-arrow">→</span>`;
+  return `<div class="log-rate" title="${title}" aria-label="${title}" role="group">${from}${to}</div>`;
+}
+
+export function renderLogChanges(changes, log = {}) {
+  return renderPortRateGrid(log.deviceName || log.deviceIndex, groupLogChanges(changes, log), renderLogRate);
 }
 
 /**

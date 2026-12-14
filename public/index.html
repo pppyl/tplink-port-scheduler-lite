@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TP-LINK 交换机统一控制台（商云 + 本地直连）</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M6 12h20v9H6z' fill='white'/%3E%3Cpath stroke='%232563eb' stroke-width='3' d='M10 15v4m6-4v4m6-4v4'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/styles.css?v=20" />
+  <link rel="stylesheet" href="/styles.css?v=21" />
 </head>
 <body>
   <!-- Website Access Password Gate (Password-Only, No Username) -->
@@ -505,7 +505,7 @@
         <header class="page-header">
           <div>
             <h1>执行日志</h1>
-            <p class="subtitle">记录每次定时触发与手动下发的端口限速详情，包含变更前后的速率对比。</p>
+            <p class="subtitle">相同变更的端口合并显示，箭头表示变更前后的速率。</p>
           </div>
           <div class="header-actions" style="align-items:center;">
             <span class="refresh-stamp" id="logs-refresh-stamp"></span>
@@ -529,19 +529,20 @@
 
         <div class="card table-card">
           <div class="table-wrap">
-            <table class="data-table">
+            <table class="data-table log-table">
               <thead>
                 <tr>
-                  <th style="width: 160px;">执行时间</th>
-                  <th style="width: 100px;">触发方式</th>
-                  <th>策略 / 设备</th>
-                  <th>变更明细</th>
-                  <th style="width: 90px;">耗时</th>
-                  <th style="width: 80px;">结果</th>
+                  <th class="log-time">执行时间</th>
+                  <th class="log-trigger">触发方式</th>
+                  <th class="log-name">策略 / 操作</th>
+                  <th>目标设备与端口</th>
+                  <th class="log-rate-heading">变更明细（入口 / 出口）</th>
+                  <th class="log-duration">耗时</th>
+                  <th class="log-result">结果</th>
                 </tr>
               </thead>
               <tbody id="logs-tbody">
-                <tr><td colspan="6" class="empty-cell">暂无执行记录</td></tr>
+                <tr><td colspan="7" class="empty-cell">暂无执行记录</td></tr>
               </tbody>
             </table>
           </div>
@@ -1033,6 +1034,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script type="module" src="/app.js?v=21"></script>
+  <script type="module" src="/app.js?v=22"></script>
 </body>
 </html>
