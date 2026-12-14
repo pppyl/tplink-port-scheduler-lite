@@ -2076,174 +2076,101 @@ body {
 /* Network Port & LAN Access Settings */
 .settings-card-full {
   grid-column: 1 / -1;
+  min-width: 0;
 }
 
-.settings-head-pills {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  flex-shrink: 0;
-}
-
-.net-port-row {
-  display: flex;
-  gap: 16px;
-  align-items: flex-end;
-  flex-wrap: wrap;
-}
-
-.lan-access-section {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface-subtle);
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.lan-access-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.lan-master-toggle {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.lan-master-title {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--text);
-}
-
-.lan-quick-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.lan-nic-grid {
+.net-switches, .net-address-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
-  gap: 12px;
-  transition: opacity 0.15s;
-}
-
-.lan-nic-grid.lan-disabled {
-  opacity: 0.52;
-  pointer-events: none;
-}
-
-.lan-nic-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
-  padding: 12px 14px;
-  border-radius: 9px;
-  background: var(--surface);
-  border: 1.5px solid var(--border);
-  transition: border-color 0.15s, background 0.15s;
-  min-width: 0;
 }
 
-.lan-nic-item.enabled {
-  border-color: #bfdbfe;
-  background: #ffffff;
-}
-
-.lan-nic-item.disabled {
-  background: #f8fafc;
-  border-color: var(--border);
-}
-
-.lan-nic-info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.lan-nic-url {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-  word-break: break-all;
-}
-
-.lan-nic-item.disabled .lan-nic-url {
-  color: var(--text-muted);
-  text-decoration: line-through;
-}
-
-.lan-nic-name {
-  font-size: 12px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.lan-nic-meta {
+.net-field, .net-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: 11.5px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
+  gap: 12px;
 }
 
-.lan-nic-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.lan-nic-tag.virtual {
-  background: #f1f5f9;
-  color: #475569;
-}
-
-.lan-nic-tag.live {
-  background: #ecfdf5;
-  color: #047857;
-}
-
-.lan-nic-tag.off {
-  background: #f1f5f9;
-  color: #64748b;
-}
-
-.lan-nic-tag.pending {
-  background: #fef3c7;
-  color: #b45309;
-}
-
-.lan-stale-bar {
-  display: flex;
-  align-items: center;
+.net-field {
   justify-content: space-between;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 13px 16px;
+  font-size: 13px;
+}
+
+.net-switches .net-field { cursor: pointer; }
+.net-field input:disabled + .slider { cursor: not-allowed; opacity: .6; }
+.net-field input:focus-visible + .slider { outline: 2px solid var(--primary); outline-offset: 3px; }
+.net-port-row { margin-top: 12px; flex-wrap: wrap; }
+.net-port-row .input { width: 100px; }
+.net-custom, .net-address-choice {
+  display: flex;
+  align-items: flex-start;
   gap: 10px;
-  padding: 8px 12px;
-  border-radius: 7px;
-  background: #fffbeb;
-  border: 1px dashed #fcd34d;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.net-custom { margin-top: 16px; }
+.net-custom input, .net-address-choice input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--primary);
+}
+
+#network-settings-card small, .net-note {
+  display: block;
+  color: var(--text-muted);
   font-size: 12px;
-  color: #92400e;
+  margin-top: 4px;
+  line-height: 1.6;
+}
+
+.net-note { margin: 12px 0 16px; }
+.net-actions { flex-wrap: wrap; }
+.net-actions .btn { padding: 10px 18px; }
+.net-actions .mini-actions { margin-left: auto; flex-wrap: wrap; }
+#btn-save-network-config { background: #28394c; }
+#btn-save-network-config:hover { background: #18283a; }
+#network-settings-card .callout { overflow-wrap: anywhere; margin: 10px 0; }
+
+.net-address-list {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 26px;
+  margin-top: 24px;
+}
+
+.net-column h3 {
+  font-size: 13px;
+  color: var(--text-muted);
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.net-address-choice { margin: 12px 0; }
+.net-address-choice > span { min-width: 0; overflow-wrap: anywhere; }
+.net-address {
+  display: block;
+  color: var(--primary);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+
+a.net-address:hover { text-decoration: underline; }
+.net-loopbacks .net-address + .net-address { margin-top: 6px; }
+#network-settings-card .net-listening { color: #047857; }
+.net-scoped summary { cursor: pointer; font-size: 12px; color: var(--text-secondary); }
+.net-public-note { margin-bottom: 10px; }
+
+@media (max-width: 800px) {
+  .net-switches, .net-address-list { grid-template-columns: 1fr; }
+  .net-actions .mini-actions { margin-left: 0; }
 }
 
 /* Logs Detail */
@@ -2740,6 +2667,10 @@ body:has(#policy-modal:not(.hidden)) .toast-container {
 }
 
 @media (max-width: 680px) {
+  #network-settings-card { padding: 14px; }
+  #network-settings-card .settings-card-head { flex-wrap: wrap; }
+  .net-field { padding: 12px; }
+  .net-actions .btn { padding: 9px 12px; }
   #policy-modal { padding: 8px; }
   #policy-modal .modal { max-height: 96dvh; }
   #policy-modal .modal-header, .policy-form .modal-body, .policy-form .modal-footer { padding: 12px; }

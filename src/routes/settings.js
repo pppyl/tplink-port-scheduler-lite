@@ -2,7 +2,8 @@ import { sendJson, readJsonBody } from '../http.js';
 import { computeNextRun } from '../scheduler.js';
 import { KBPS_PER_MBPS } from '../../public/rateLimits.js';
 
-export async function settings({ req, res, method, pathname }, { store, client, scheduler, inspectLegacyLocalStore, network: { activePort, ENV_PORT, ENV_HOST, buildNetworkConfigPayload } }) {
+export async function settings({ req, res, method, pathname }, { store, client, scheduler, inspectLegacyLocalStore, network: runtime }) {
+  const { activePort, ENV_PORT, ENV_HOST, buildNetworkConfigPayload } = runtime;
   // GET /api/status
   if (method === 'GET' && pathname === '/api/status') {
     const now = new Date();
@@ -80,65 +81,29 @@ export async function settings({ req, res, method, pathname }, { store, client, 
     });
   }
 
-  // PUT /api/network-config — persist custom port & LAN access settings (takes effect after restart)
-  if (method === 'PUT' && pathname === '/api/network-config') {
+  // The managed server switches listeners before acknowledging the change.
+  if (method === 'PUT' && (pathname === '/api/network-config' || pathname === '/api/server-port')) {
     const body = await readJsonBody(req);
-    const patch = {};
-    if (body.port !== undefined) {
-      const nextPort = Number(body.port);
-      if (!Number.isInteger(nextPort) || nextPort < 1 || nextPort > 65535) {
-        return sendJson(res, 400, { error: '端口号必须为 1 - 65535 之间的整数' });
-      }
-      patch.port = nextPort;
-    }
-    if (body.lanAccessEnabled !== undefined) {
-      patch.lanAccessEnabled = Boolean(body.lanAccessEnabled);
-    }
-    if (body.disabledLanIps !== undefined) {
-      if (!Array.isArray(body.disabledLanIps)) {
-        return sendJson(res, 400, { error: '关闭的局域网 IP 列表格式无效' });
-      }
-      patch.disabledLanIps = body.disabledLanIps;
-    }
-    store.updateConfig(patch);
-    const network = buildNetworkConfigPayload();
-    console.log(
-      `[Server] 网络设置已保存（重启后生效）: port=${network.savedPort}, lanAccessEnabled=${network.lanAccessEnabled}, disabledLanIps=[${network.disabledLanIps.join(', ')}]`
-    );
-    return sendJson(res, 200, {
-      ok: true,
-      network,
-      message: network.restartRequired
-        ? '网络设置已保存，请重启服务后生效'
-        : '网络设置已保存（与当前运行状态一致）',
-    });
-  }
-
-  // PUT /api/server-port — backward-compatible endpoint to save custom port (takes effect after restart)
-  if (method === 'PUT' && pathname === '/api/server-port') {
-    const body = await readJsonBody(req);
-    const nextPort = Number(body.port);
-    if (!Number.isInteger(nextPort) || nextPort < 1 || nextPort > 65535) {
-      return sendJson(res, 400, { error: '端口号必须为 1 - 65535 之间的整数' });
-    }
-    store.updateConfig({ port: nextPort });
+    const portOnly = pathname === '/api/server-port';
+    if (portOnly && body.port === undefined) throw new Error('缺少监听端口');
+    await runtime.updateSettings(portOnly ? { port: body.port } : body);
     const network = buildNetworkConfigPayload();
     return sendJson(res, 200, {
       ok: true,
-      port: nextPort,
-      activePort,
+      port: network.savedPort,
+      activePort: network.activePort,
+      portChanged: activePort !== network.activePort,
       restartRequired: network.restartRequired,
       network,
-      message: nextPort === activePort
-        ? `当前已运行在端口 ${activePort}`
-        : `服务端口已保存为 ${nextPort}，请重启服务后生效`,
+      message: network.restartRequired ? '监听设置已保存，重启后生效' : '监听设置已保存并生效',
     });
   }
 
   // PUT /api/config
   if (method === 'PUT' && pathname === '/api/config') {
     const body = await readJsonBody(req);
-    const updated = store.updateConfig(body);
+    const { username, password, accountType, retryCount, retryDelaySec } = body;
+    const updated = store.updateConfig({ username, password, accountType, retryCount, retryDelaySec });
     if (body.username !== undefined || body.password || body.accountType !== undefined) client.clearSession();
     return sendJson(res, 200, { config: updated, message: '配置已保存（下次请求将使用新凭据重新登录）' });
   }

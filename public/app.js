@@ -5,6 +5,7 @@ import { describePortRates } from './policyRates.js';
 import { renderPolicyTargets } from './policyDisplay.js';
 import { formatPortArrToStr } from './ports.js';
 import { bindSegmentedControls, createPolicyRateEditor, getRateControl, setRateControl } from './rateControls.js';
+import { createNetworkSettings } from './networkSettings.js';
 
 // Keep slow responses from overwriting a newer view or a completed edit.
 const requests = new Map();
@@ -22,12 +23,6 @@ const state = {
   policies: [],
   logs: [],
   config: null,
-  network: null,
-  networkDraft: {
-    port: 3780,
-    lanAccessEnabled: true,
-    disabledLanIps: new Set(),
-  },
   selectedDeviceIndex: null,
   deviceSourceFilter: 'all',
   deviceTab: 'ports',
@@ -1617,182 +1612,7 @@ function renderLogs() {
 }
 
 // ---------- Settings ----------
-function syncNetworkDraftFromServer(network) {
-  if (!network) return;
-  state.network = network;
-  state.networkDraft = {
-    port: Number(network.savedPort || network.activePort || 3780),
-    lanAccessEnabled: network.lanAccessEnabled !== false,
-    disabledLanIps: new Set(Array.isArray(network.disabledLanIps) ? network.disabledLanIps : []),
-  };
-  const portInput = document.getElementById('cfg-server-port');
-  if (portInput) portInput.value = state.networkDraft.port;
-  const lanMaster = document.getElementById('cfg-lan-enabled');
-  if (lanMaster) lanMaster.checked = state.networkDraft.lanAccessEnabled;
-  renderNetworkSettings();
-}
-
-function getPreviewPort() {
-  const raw = Number(document.getElementById('cfg-server-port')?.value);
-  if (Number.isInteger(raw) && raw >= 1 && raw <= 65535) return raw;
-  return state.networkDraft.port || state.network?.savedPort || 3780;
-}
-
-function renderNetworkSettings() {
-  const net = state.network;
-  if (!net) return;
-
-  const previewPort = getPreviewPort();
-  const portPill = document.getElementById('server-port-pill');
-  const restartPill = document.getElementById('network-restart-pill');
-  const envWarn = document.getElementById('network-env-warning');
-  const localPreview = document.getElementById('net-local-url-preview');
-  const lanMaster = document.getElementById('cfg-lan-enabled');
-  const lanSummary = document.getElementById('lan-access-summary');
-  const grid = document.getElementById('lan-interfaces-grid');
-  const staleBar = document.getElementById('lan-stale-bar');
-  const staleText = document.getElementById('lan-stale-text');
-  const resultBox = document.getElementById('network-config-result');
-
-  if (portPill) {
-    portPill.textContent = net.portViaEnv
-      ? `当前运行端口: ${net.activePort} (环境变量)`
-      : `当前运行端口: ${net.activePort}`;
-  }
-
-  if (restartPill) {
-    restartPill.classList.toggle('hidden', !net.restartRequired);
-    if (net.restartRequired) {
-      const parts = [];
-      if (net.portChanged) parts.push(`端口 ${net.activePort} → ${net.savedPort}`);
-      if (net.lanChanged) parts.push('局域网监听已变更');
-      restartPill.textContent = `待重启生效（${parts.join('，')}）`;
-    }
-  }
-
-  if (envWarn) {
-    const warnings = [];
-    if (net.portViaEnv) warnings.push(`检测到环境变量 PORT=${net.activePort}，启动时会优先使用环境变量端口。`);
-    if (net.hostViaEnv) warnings.push(`检测到环境变量 HOST=${net.envHost}，启动时会优先使用环境变量监听地址。`);
-    if (warnings.length > 0) {
-      envWarn.textContent = warnings.join(' ');
-      envWarn.classList.remove('hidden');
-    } else {
-      envWarn.classList.add('hidden');
-    }
-  }
-
-  if (localPreview) {
-    localPreview.textContent = `本机地址：http://localhost:${previewPort}`;
-  }
-
-  const lanEnabled = state.networkDraft.lanAccessEnabled;
-  if (lanMaster) lanMaster.checked = lanEnabled;
-
-  const interfaces = Array.isArray(net.interfaces) ? net.interfaces : [];
-  const disabledSet = state.networkDraft.disabledLanIps;
-  const enabledCount = lanEnabled
-    ? interfaces.filter((item) => !disabledSet.has(item.address)).length
-    : 0;
-
-  if (lanSummary) {
-    if (!lanEnabled || enabledCount === 0) {
-      lanSummary.textContent = '重启后将仅监听本机 127.0.0.1（关闭所有局域网访问）';
-    } else if (enabledCount === interfaces.length && disabledSet.size === 0) {
-      lanSummary.textContent = `允许全部局域网地址访问（共检测到 ${interfaces.length} 个 IPv4 地址）`;
-    } else {
-      lanSummary.textContent = `重启后仅监听已开启的 ${enabledCount} / ${interfaces.length} 个局域网地址，关闭的地址将彻底拒绝连接`;
-    }
-  }
-
-  if (grid) {
-    grid.classList.toggle('lan-disabled', !lanEnabled);
-    if (interfaces.length === 0) {
-      grid.innerHTML = '<div class="muted" style="grid-column:1/-1;padding:8px 0;">未检测到非回环 IPv4 局域网网卡。</div>';
-    } else {
-      grid.innerHTML = interfaces
-        .map((item) => {
-          const itemEnabled = lanEnabled && !disabledSet.has(item.address);
-          const willChange = itemEnabled !== item.currentlyListening || previewPort !== net.activePort;
-          const liveTag = item.currentlyListening
-            ? '<span class="lan-nic-tag live">当前监听中</span>'
-            : '<span class="lan-nic-tag off">当前未监听</span>';
-          const virtualTag = item.isVirtual
-            ? '<span class="lan-nic-tag virtual">虚拟网卡</span>'
-            : '';
-          const pendingTag = (itemEnabled !== item.currentlyListening)
-            ? `<span class="lan-nic-tag pending">${itemEnabled ? '重启后开启' : '重启后关闭'}</span>`
-            : '';
-
-          return `
-            <div class="lan-nic-item ${itemEnabled ? 'enabled' : 'disabled'}" data-nic-ip="${escHtml(item.address)}">
-              <div class="lan-nic-info">
-                <div class="lan-nic-url">http://${escHtml(item.address)}:${escHtml(previewPort)}</div>
-                <div class="lan-nic-name" title="${escHtml(item.name)}">${escHtml(item.name)}</div>
-                <div class="lan-nic-meta">
-                  ${item.netmask ? `<span>${escHtml(item.netmask)}</span>` : ''}
-                  ${virtualTag}
-                  ${liveTag}
-                  ${pendingTag}
-                </div>
-              </div>
-              <label class="switch" title="${itemEnabled ? '点击关闭此局域网地址' : '点击开启此局域网地址'}">
-                <input type="checkbox" class="lan-nic-toggle" data-ip="${escHtml(item.address)}" ${itemEnabled ? 'checked' : ''} ${!lanEnabled ? 'disabled' : ''} />
-                <span class="slider"></span>
-              </label>
-            </div>
-          `;
-        })
-        .join('');
-
-      grid.querySelectorAll('.lan-nic-toggle').forEach((chk) => {
-        chk.addEventListener('change', () => {
-          const ip = chk.dataset.ip;
-          if (!ip) return;
-          if (chk.checked) {
-            state.networkDraft.disabledLanIps.delete(ip);
-          } else {
-            state.networkDraft.disabledLanIps.add(ip);
-          }
-          renderNetworkSettings();
-        });
-      });
-    }
-  }
-
-  // Show stale disabled IPs not currently present on this host
-  const ifaceIpSet = new Set(interfaces.map((i) => i.address));
-  const draftStaleIps = [...disabledSet].filter((ip) => !ifaceIpSet.has(ip));
-  if (staleBar && staleText) {
-    if (draftStaleIps.length > 0) {
-      staleText.textContent = `另有 ${draftStaleIps.length} 个已禁用但当前未检测到的历史 IP：${draftStaleIps.join('、')}`;
-      staleBar.classList.remove('hidden');
-    } else {
-      staleBar.classList.add('hidden');
-    }
-  }
-
-  // Persistent banner when saved config differs from currently running server
-  if (resultBox && net.restartRequired && resultBox.classList.contains('hidden')) {
-    const savedLanText = net.savedExposedLanIps.length > 0
-      ? `局域网开放 ${net.savedExposedLanIps.length} 个地址（${net.savedExposedLanIps.join('、')}）`
-      : '仅限本机 localhost 访问（已关闭全部局域网访问）';
-    resultBox.className = 'callout warn';
-    resultBox.innerHTML = `已有待生效的网络配置：重启后监听端口 <strong>${escHtml(net.savedPort)}</strong>，${escHtml(savedLanText)}。请关闭当前命令行窗口后重新运行 <code>start.bat</code> 使配置生效。`;
-  }
-}
-
-async function refreshNetworkConfig(showToast = false) {
-  try {
-    const data = await api('/api/network-config');
-    syncNetworkDraftFromServer(data.network);
-    if (showToast) {
-      toast(`已刷新本机网卡列表（共 ${(data.network?.interfaces || []).length} 个局域网地址）`, 'success');
-    }
-  } catch (err) {
-    toast(`读取网络配置失败: ${err.message}`, 'error');
-  }
-}
+const networkSettings = createNetworkSettings({ api, toast });
 
 async function loadConfig() {
   try {
@@ -1807,69 +1627,12 @@ async function loadConfig() {
     document.getElementById('cfg-retry-count').value = data.config.retryCount ?? 2;
     document.getElementById('cfg-retry-delay').value = data.config.retryDelaySec ?? 10;
 
-    if (data.network) {
-      const box = document.getElementById('network-config-result');
-      if (box && !data.network.restartRequired) box.className = 'callout hidden';
-      syncNetworkDraftFromServer(data.network);
-    } else {
-      await refreshNetworkConfig(false);
-    }
+    networkSettings.sync(data.network);
   } catch (err) {
     toast(`读取配置失败: ${err.message}`, 'error');
   }
 }
 
-async function handleNetworkConfigSubmit(e) {
-  e.preventDefault();
-  const input = document.getElementById('cfg-server-port');
-  const btn = document.getElementById('btn-save-network-config');
-  const box = document.getElementById('network-config-result');
-  const nextPort = Number(input.value);
-  box.className = 'callout hidden';
-  if (!Number.isInteger(nextPort) || nextPort < 1 || nextPort > 65535) {
-    box.className = 'callout error';
-    box.textContent = '请输入 1 - 65535 之间的有效端口号';
-    return;
-  }
-
-  const lanAccessEnabled = state.networkDraft.lanAccessEnabled;
-  const disabledLanIps = [...state.networkDraft.disabledLanIps];
-
-  btn.disabled = true;
-  btn.textContent = '保存中...';
-  try {
-    const res = await api('/api/network-config', {
-      method: 'PUT',
-      body: {
-        port: nextPort,
-        lanAccessEnabled,
-        disabledLanIps,
-      },
-    });
-    const net = res.network;
-    syncNetworkDraftFromServer(net);
-    const savedLanSummary = net.savedExposedLanIps.length > 0
-      ? `局域网将仅开放：${net.savedExposedLanIps.map((ip) => `http://${ip}:${net.savedPort}`).join('、')}`
-      : '局域网访问已全部关闭（仅限本机 http://localhost:' + net.savedPort + '）';
-
-    if (net.restartRequired) {
-      box.className = 'callout success';
-      box.innerHTML = `<strong>配置已保存，重启服务后生效。</strong><br/>重启后端口：<strong>${escHtml(net.savedPort)}</strong> ｜ ${escHtml(savedLanSummary)}。<br/>请关闭当前命令行黑框，重新双击运行 <code>start.bat</code> 启动新配置。`;
-      toast('网络设置已保存，重启服务后生效', 'success', 4500);
-    } else {
-      box.className = 'callout info';
-      box.textContent = res.message || '网络设置已保存（与当前运行状态一致，无需重启）';
-      toast('网络设置已保存', 'info');
-    }
-  } catch (err) {
-    box.className = 'callout error';
-    box.textContent = err.message;
-    toast(`保存网络设置失败: ${err.message}`, 'error', 5000);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '保存设置（重启后生效）';
-  }
-}
 
 async function handleSettingsSubmit(e) {
   e.preventDefault();
@@ -2170,57 +1933,6 @@ function bindEvents() {
   // Settings events
   document.getElementById('settings-form').addEventListener('submit', handleSettingsSubmit);
   document.getElementById('btn-test-auth').addEventListener('click', handleTestAuth);
-  document.getElementById('network-config-form').addEventListener('submit', handleNetworkConfigSubmit);
-  document.getElementById('cfg-server-port').addEventListener('input', () => {
-    const val = Number(document.getElementById('cfg-server-port').value);
-    if (Number.isInteger(val) && val >= 1 && val <= 65535) {
-      state.networkDraft.port = val;
-    }
-    renderNetworkSettings();
-  });
-  document.querySelectorAll('[data-port-preset]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const p = Number(btn.dataset.portPreset);
-      document.getElementById('cfg-server-port').value = p;
-      state.networkDraft.port = p;
-      renderNetworkSettings();
-    });
-  });
-  document.getElementById('cfg-lan-enabled').addEventListener('change', (e) => {
-    state.networkDraft.lanAccessEnabled = e.target.checked;
-    renderNetworkSettings();
-  });
-  document.getElementById('btn-lan-enable-all').addEventListener('click', () => {
-    state.networkDraft.lanAccessEnabled = true;
-    state.networkDraft.disabledLanIps.clear();
-    renderNetworkSettings();
-  });
-  document.getElementById('btn-lan-disable-virtual').addEventListener('click', () => {
-    state.networkDraft.lanAccessEnabled = true;
-    const interfaces = state.network?.interfaces || [];
-    for (const item of interfaces) {
-      if (item.isVirtual) {
-        state.networkDraft.disabledLanIps.add(item.address);
-      } else {
-        state.networkDraft.disabledLanIps.delete(item.address);
-      }
-    }
-    renderNetworkSettings();
-  });
-  document.getElementById('btn-lan-local-only').addEventListener('click', () => {
-    state.networkDraft.lanAccessEnabled = false;
-    renderNetworkSettings();
-  });
-  document.getElementById('btn-refresh-lan-nics').addEventListener('click', () => {
-    refreshNetworkConfig(true);
-  });
-  document.getElementById('btn-clear-stale-ips').addEventListener('click', () => {
-    const ifaceIpSet = new Set((state.network?.interfaces || []).map((i) => i.address));
-    for (const ip of [...state.networkDraft.disabledLanIps]) {
-      if (!ifaceIpSet.has(ip)) state.networkDraft.disabledLanIps.delete(ip);
-    }
-    renderNetworkSettings();
-  });
 
   // Website Access Password events (Password-only gate + Settings card)
   document.getElementById('wa-toggle-pwd').addEventListener('click', () => {

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { KBPS_PER_MBPS } from '../public/rateLimits.js';
 import { migrateRateUnits } from './rateMigration.js';
 import { combinePortRates, normalizePolicyInput } from './policy.js';
+import { normalizeIpList } from './ipAddresses.js';
 
 export { normalizeRateConfig } from '../public/rateLimits.js';
 export { isLocalDeviceIndex, extractLocalSwitchId } from './policy.js';
@@ -18,25 +19,6 @@ function hashWebPassword(password, salt) {
   return crypto.scryptSync(String(password), String(salt), 64).toString('hex');
 }
 
-function isValidIpv4(ip) {
-  const parts = String(ip || '').trim().split('.');
-  if (parts.length !== 4) return false;
-  return parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
-}
-
-function normalizeIpList(list) {
-  if (!Array.isArray(list)) return [];
-  const out = [];
-  const seen = new Set();
-  for (const item of list) {
-    const ip = String(item || '').trim();
-    if (!isValidIpv4(ip) || seen.has(ip)) continue;
-    seen.add(ip);
-    out.push(ip);
-  }
-  return out;
-}
-
 function createDefaultStore() {
   return {
     kbpsPerMbps: KBPS_PER_MBPS,
@@ -48,6 +30,10 @@ function createDefaultStore() {
       retryDelaySec: 10,
       port: 3780,
       lanAccessEnabled: true,
+      ipv4LanEnabled: true,
+      ipv6LanEnabled: false,
+      customLanAccess: false,
+      lanBindings: null,
       disabledLanIps: [],
     },
     webAuth: {
@@ -137,6 +123,8 @@ export class Store {
       const parsedPort = Number(mergedConfig.port);
       mergedConfig.port = Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 3780;
       mergedConfig.lanAccessEnabled = mergedConfig.lanAccessEnabled !== false;
+      mergedConfig.ipv4LanEnabled = mergedConfig.ipv4LanEnabled !== false;
+      mergedConfig.ipv6LanEnabled = mergedConfig.ipv6LanEnabled === true;
       mergedConfig.disabledLanIps = normalizeIpList(mergedConfig.disabledLanIps);
       const loaded = {
         ...parsed,
@@ -300,6 +288,10 @@ export class Store {
       retryDelaySec: Number(c.retryDelaySec ?? 10),
       port: Number(c.port || 3780),
       lanAccessEnabled: c.lanAccessEnabled !== false,
+      ipv4LanEnabled: c.ipv4LanEnabled !== false,
+      ipv6LanEnabled: c.ipv6LanEnabled === true,
+      customLanAccess: c.lanBindings ? c.customLanAccess === true : !c.lanAccessEnabled || !!c.disabledLanIps?.length,
+      lanBindings: c.lanBindings ?? null,
       disabledLanIps: normalizeIpList(c.disabledLanIps),
     };
   }
@@ -335,15 +327,15 @@ export class Store {
       }
       next.port = p;
     }
-    if (patch.lanAccessEnabled !== undefined) {
-      next.lanAccessEnabled = Boolean(patch.lanAccessEnabled);
+    for (const field of ['lanAccessEnabled', 'ipv4LanEnabled', 'ipv6LanEnabled', 'customLanAccess']) {
+      if (patch[field] === undefined) continue;
+      if (typeof patch[field] !== 'boolean') throw new Error('网络监听开关必须为布尔值');
+      next[field] = patch[field];
     }
     if (patch.disabledLanIps !== undefined) {
-      if (!Array.isArray(patch.disabledLanIps)) {
-        throw new Error('disabledLanIps 必须为 IPv4 地址数组');
-      }
-      next.disabledLanIps = normalizeIpList(patch.disabledLanIps);
+      next.disabledLanIps = normalizeIpList(patch.disabledLanIps, { strict: true });
     }
+    if (patch.lanBindings !== undefined) next.lanBindings = patch.lanBindings;
     if (next.username !== this.data.config.username || next.accountType !== this.data.config.accountType) {
       this.data.devicesCache = { updatedAt: null, devices: [] };
     }

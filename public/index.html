@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TP-LINK 交换机统一控制台（商云 + 本地直连）</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M6 12h20v9H6z' fill='white'/%3E%3Cpath stroke='%232563eb' stroke-width='3' d='M10 15v4m6-4v4m6-4v4'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/styles.css?v=17" />
+  <link rel="stylesheet" href="/styles.css?v=18" />
 </head>
 <body>
   <!-- Website Access Password Gate (Password-Only, No Username) -->
@@ -561,71 +561,49 @@
           <div class="card settings-card settings-card-full" id="network-settings-card">
             <div class="settings-card-head">
               <div>
-                <h2>服务端口与局域网访问设置</h2>
-                <p class="subtitle" style="margin-top:4px;margin-bottom:0;">自定义本控制面板的 HTTP 监听端口，并按需关闭不需要的局域网访问地址（例如 WSL / VMware / 虚拟网卡）。修改保存后，重启服务生效。</p>
+                <h2>服务端口与网络监听</h2>
+                <p class="subtitle" id="lan-access-summary">正在读取当前监听状态…</p>
               </div>
-              <div class="settings-head-pills">
-                <span class="pill pill-pvid" id="server-port-pill">当前端口: 3780</span>
-                <span class="pill pill-warn hidden" id="network-restart-pill">已修改 · 重启后生效</span>
-              </div>
+              <span class="pill pill-pvid" id="server-port-pill">当前运行端口 3780</span>
             </div>
-
-            <div id="network-env-warning" class="callout warn hidden" style="margin-top:0;margin-bottom:14px;"></div>
-
-            <form id="network-config-form" class="form-stack">
-              <div class="net-port-row">
-                <div class="form-group" style="max-width:240px;">
-                  <label for="cfg-server-port">自定义监听端口（1 - 65535）</label>
-                  <input type="number" id="cfg-server-port" class="input" min="1" max="65535" value="3780" required placeholder="例如 3780 或 8080" />
-                </div>
-                <div class="form-group flex-2">
-                  <label>常用端口快捷填入</label>
-                  <div class="quick-chips-row" style="min-height:38px;">
-                    <button type="button" class="chip" data-port-preset="3780">3780 (默认)</button>
-                    <button type="button" class="chip" data-port-preset="8080">8080</button>
-                    <button type="button" class="chip" data-port-preset="8888">8888</button>
-                    <button type="button" class="chip" data-port-preset="13780">13780</button>
-                    <span class="muted" id="net-local-url-preview" style="margin-left:8px;font-variant-numeric:tabular-nums;">本机地址：http://localhost:3780</span>
-                  </div>
+            <form id="network-config-form">
+              <div class="net-switches">
+                <label class="net-field">
+                  <span><strong>IPv4 对外监听</strong><small>允许通过本机的 IPv4 地址访问</small></span>
+                  <span class="switch"><input id="cfg-ipv4-enabled" type="checkbox" disabled /><span class="slider"></span></span>
+                </label>
+                <label class="net-field">
+                  <span><strong>IPv6 对外监听</strong><small>勾选下方的公网 IPv6 地址并保存，可供外网设备访问。</small></span>
+                  <span class="switch"><input id="cfg-ipv6-enabled" type="checkbox" disabled /><span class="slider"></span></span>
+                </label>
+              </div>
+              <div class="net-field net-port-row">
+                <label for="cfg-server-port"><strong>服务端口</strong><small>保存后自动切换到新端口，端口被占用时保留原设置。</small></label>
+                <div class="quick-chips-row">
+                  <button type="button" class="chip" data-port-preset="3780">3780（默认）</button>
+                  <button type="button" class="chip" data-port-preset="8080">8080</button>
+                  <button type="button" class="chip" data-port-preset="8888">8888</button>
+                  <button type="button" class="chip" data-port-preset="13780">13780</button>
+                  <input type="number" id="cfg-server-port" class="input" min="1" max="65535" step="1" value="3780" required disabled />
                 </div>
               </div>
-
-              <div class="lan-access-section">
-                <div class="lan-access-bar">
-                  <div class="lan-master-toggle">
-                    <label class="switch">
-                      <input type="checkbox" id="cfg-lan-enabled" checked />
-                      <span class="slider"></span>
-                    </label>
-                    <div>
-                      <div class="lan-master-title">允许局域网访问</div>
-                      <div class="muted" id="lan-access-summary">开启后可按下方网卡逐个控制允许或关闭哪些局域网地址</div>
-                    </div>
-                  </div>
-                  <div class="lan-quick-actions">
-                    <button type="button" class="btn btn-ghost btn-sm" id="btn-lan-enable-all">全部开启</button>
-                    <button type="button" class="btn btn-ghost btn-sm" id="btn-lan-disable-virtual">关闭虚拟网卡</button>
-                    <button type="button" class="btn btn-ghost btn-sm" id="btn-lan-local-only">仅本机访问</button>
-                    <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-lan-nics">刷新网卡</button>
-                  </div>
-                </div>
-
-                <div class="lan-nic-grid" id="lan-interfaces-grid">
-                  <div class="muted" style="grid-column:1/-1;padding:12px 0;">正在检测本机局域网网卡...</div>
-                </div>
-
-                <div id="lan-stale-bar" class="lan-stale-bar hidden">
-                  <span id="lan-stale-text"></span>
-                  <button type="button" class="link-btn" id="btn-clear-stale-ips">清理已离线 IP</button>
+              <label class="net-custom">
+                <input type="checkbox" id="cfg-custom-lan" disabled />
+                <span><strong>自定义监听地址</strong><small>勾选后只监听下方选中的网卡地址。取消勾选后，监听已开启协议的全部网卡地址。</small></span>
+              </label>
+              <p class="net-note" id="network-note">本机访问始终保留。保存后立即生效，已选网卡更换 IP 后自动更新监听。</p>
+              <div id="network-env-warning" class="callout warn hidden" role="status"></div>
+              <div id="network-config-result" class="callout hidden" role="status"></div>
+              <div class="net-actions">
+                <button type="submit" class="btn btn-primary" id="btn-save-network-config" disabled>保存监听设置</button>
+                <button type="button" class="btn btn-secondary" id="btn-refresh-lan-nics">刷新地址</button>
+                <div class="mini-actions">
+                  <button type="button" class="link-btn" id="btn-lan-disable-virtual" disabled>排除虚拟网卡</button>
+                  <button type="button" class="link-btn" id="btn-lan-local-only" disabled>仅本机访问</button>
                 </div>
               </div>
-
-              <div class="form-actions" style="align-items:center;flex-wrap:wrap;">
-                <button type="submit" class="btn btn-primary" id="btn-save-network-config">保存设置（重启后生效）</button>
-                <span class="muted" style="font-size:12.5px;">保存不会中断当前网页连接；关闭运行窗口并重新运行 <code>start.bat</code> 后立即按新配置监听。</span>
-              </div>
+              <div id="lan-interfaces-grid" class="net-address-list"></div>
             </form>
-            <div id="network-config-result" class="callout hidden"></div>
           </div>
 
           <div class="card settings-card">
@@ -1044,6 +1022,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script type="module" src="/app.js?v=17"></script>
+  <script type="module" src="/app.js?v=18"></script>
 </body>
 </html>

@@ -11,7 +11,7 @@ import { LocalSwitchManager } from '../src/drivers/index.js';
 import { SlpLocalSwitchClient } from '../src/drivers/slpLocalDriver.js';
 import { getLocalMinuteInfo } from '../src/scheduler.js';
 
-async function fixture(t) {
+async function fixture(t, interfaces = []) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tplink-api-'));
   const store = new Store(path.join(dir, 'store.json'));
   const driver = new SlpLocalSwitchClient({ host: 'mock.invalid' });
@@ -25,7 +25,7 @@ async function fixture(t) {
   };
   const client = { listDevices: async () => [], clearSession() {} };
   const localSwitchManager = { getClient: async () => driver, invalidate() {} };
-  const network = createNetwork(store, {}, () => []);
+  const network = createNetwork(store, {}, () => interfaces);
   const app = createApp({ store, client, localSwitchManager, network, legacyStorePath: path.join(dir, 'old.json') });
   const server = http.createServer(app.handleHttpRequest);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -47,7 +47,8 @@ async function fixture(t) {
 
 test('HTTP API and scheduler use the same SLP write units with local device data', async (t) => {
   const { api, url, writes, store } = await fixture(t);
-  for (const file of ['/', '/app.js', '/rateLimits.js', '/policyRates.js', '/policyDisplay.js', '/ports.js', '/rateControls.js', '/display.js', '/speedChart.js']) {
+  for (const file of ['/', '/app.js', '/rateLimits.js', '/policyRates.js', '/policyDisplay.js', '/ports.js',
+    '/rateControls.js', '/display.js', '/speedChart.js', '/networkSettings.js', '/networkAddresses.js']) {
     const response = await fetch(url + file);
     assert.equal(response.status, 200);
     await response.text();
@@ -211,6 +212,61 @@ test('settings preserve the bound port until restart and report actual environme
   const runtime = createNetwork(store, { HOST: '::1', PORT: '99999' }, () => []);
   assert.equal(runtime.url, 'http://[::1]:4820');
   assert.equal(runtime.buildNetworkConfigPayload().portViaEnv, false);
+});
+
+test('per-family and scoped IPv6 selections survive HTTP saves and a store reload', async (t) => {
+  const interfaces = [
+    { address: '192.0.2.1', family: 'IPv4' },
+    { address: '2001:db8::1', family: 'IPv6' },
+    { address: 'fe80::1%7', family: 'IPv6' },
+    { address: 'fe80::1%8', family: 'IPv6' },
+  ];
+  const { api, store } = await fixture(t, interfaces);
+  const before = (await api('network-config')).network;
+  assert.equal(before.ipv6LanEnabled, false);
+  assert.deepEqual(before.savedExposedLanIps, ['192.0.2.1']);
+  const { network } = await api('network-config', 'PUT', {
+    ipv4LanEnabled: false, ipv6LanEnabled: true, disabledLanIps: ['FE80::1%7', 'fe80::1%7', '2001:DB8::0008'],
+  });
+  assert.equal(network.restartRequired, true);
+  assert.deepEqual(network.savedExposedLanIps, ['2001:db8::1', 'fe80::1%8']);
+  assert.deepEqual(network.staleDisabledIps, ['2001:db8::8']);
+  const reloaded = new Store(store.filePath);
+  const saved = reloaded.getPublicConfig();
+  assert.deepEqual(saved.disabledLanIps, ['fe80::1%7', '2001:db8::8']);
+  assert.equal(saved.ipv4LanEnabled, false);
+  assert.equal(saved.ipv6LanEnabled, true);
+  const next = createNetwork(reloaded, {}, () => interfaces);
+  assert.deepEqual(next.activeBindPlan.bindHosts, ['127.0.0.1', '::1', '2001:db8::1', 'fe80::1%8']);
+  assert.equal(next.buildNetworkConfigPayload().restartRequired, false);
+  for (const invalid of [{ disabledLanIps: ['bad'] }, { disabledLanIps: ['::1%7'] },
+    { disabledLanIps: [false] }, { ipv4LanEnabled: 'false' }, { ipv6LanEnabled: 1 }, { lanAccessEnabled: null }]) {
+    await api('network-config', 'PUT', invalid, 400);
+  }
+  assert.deepEqual(store.getPublicConfig(), saved);
+});
+
+test('custom IPv6 choices persist by adapter, reject unknown selections and do not expand to other cards', async (t) => {
+  const interfaces = [
+    { name: 'WLAN', address: '2001:db8::11', family: 'IPv6' },
+    { name: 'WLAN', address: '2001:db8::12', family: 'IPv6' },
+    { name: 'Ethernet', address: '192.0.2.1', family: 'IPv4' },
+  ];
+  const { api, store } = await fixture(t, interfaces);
+  const network = (await api('network-config')).network;
+  const body = {
+    lanAccessEnabled: true, ipv4LanEnabled: false, ipv6LanEnabled: true, customLanAccess: true,
+    selectedLanKeys: [network.interfaces[0].key],
+  };
+  const saved = (await api('network-config', 'PUT', body)).network;
+  assert.deepEqual(saved.savedExposedLanIps, ['2001:db8::11']);
+  await api('network-config', 'PUT', { ...body, selectedLanKeys: ['not-a-local-nic'] }, 400);
+  await api('network-config', 'PUT', { ...body, disabledLanIps: [] }, 400);
+  const runtime = createNetwork(new Store(store.filePath), {}, () => [
+    { name: 'WLAN', address: '2001:db8::90', family: 'IPv6' },
+    interfaces[1], interfaces[2], { name: 'New', address: '2001:db8::11', family: 'IPv6' },
+  ]);
+  assert.deepEqual(runtime.activeBindPlan.bindHosts, ['127.0.0.1', '::1', '2001:db8::90']);
 });
 
 test('concurrent device lookups share a pending client and retry after construction failure', async () => {

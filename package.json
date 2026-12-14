@@ -1,6 +1,6 @@
 {
   "name": "tplink-port-scheduler",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "TP-LINK 商云与本地交换机端口定时限速和 VLAN 管理控制台",
   "type": "module",

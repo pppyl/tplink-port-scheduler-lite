@@ -1,90 +1,105 @@
 import os from 'node:os';
 import { isIP } from 'node:net';
+import { normalizeIp, normalizeIpList, isLinkLocal, addressChoices, selectBindings } from './ipAddresses.js';
+import { formatEndpoint, lanFamilyEnabled } from '../public/networkAddresses.js';
 
 const VIRTUAL_NIC_RE = /vmware|virtual|vbox|vethernet|wsl|hyper-v|docker|loopback|tailscale|zerotier|wireguard|wintun|tap|tun|nordlynx|clash|mihomo|sing-box|radmin|hamachi|bluetooth|蓝牙/i;
 
-export function getLanInterfaces() {
+const STACKS = [
+  { family: 'IPv4', local: '127.0.0.1', any: '0.0.0.0' },
+  { family: 'IPv6', local: '::1', any: '::' },
+];
+
+export function getLanInterfaces(nets = os.networkInterfaces()) {
   const seen = new Set();
   const list = [];
-  const nets = os.networkInterfaces();
   for (const [name, entries] of Object.entries(nets)) {
+    const isVirtual = VIRTUAL_NIC_RE.test(name) || entries?.some((net) => net.netmask === '255.255.255.255');
     for (const net of entries || []) {
-      if (net.family === 'IPv4' && !net.internal && !seen.has(net.address)) {
-        seen.add(net.address);
-        list.push({
-          name,
-          address: net.address,
-          netmask: net.netmask || '',
-          mac: net.mac || '',
-          isVirtual: VIRTUAL_NIC_RE.test(name) || net.netmask === '255.255.255.255',
-        });
-      }
+      if (net.internal) continue;
+      const address = normalizeIp(net.address, net.scopeid);
+      if (!address || seen.has(address) || /^127\./.test(address)
+          || STACKS.some(({ any, local }) => address === any || address === local)) continue;
+      seen.add(address);
+      list.push({
+        name, address, isVirtual,
+        family: isIP(address) === 6 ? 'IPv6' : 'IPv4',
+        linkLocal: isLinkLocal(address),
+        prefixLength: net.cidr?.split('/')[1] ?? '',
+        netmask: net.netmask || '',
+        mac: net.mac || '',
+      });
     }
   }
-  return list;
+  return list.sort((a, b) => a.family.localeCompare(b.family)
+    || Number(a.linkLocal) - Number(b.linkLocal)
+    || a.address.localeCompare(b.address, 'en', { numeric: true }));
 }
 
-export function resolveBindPlan(netConfig, interfaces, ENV_HOST = '') {
-  const allLanIps = interfaces.map((i) => i.address);
-  if (ENV_HOST) {
-    if (ENV_HOST === '0.0.0.0' || ENV_HOST === '::') {
-      return {
-        mode: 'env_all',
-        bindHosts: [ENV_HOST],
-        exposedLanIps: allLanIps,
-        disabledLanIps: [],
-      };
-    }
-    if (ENV_HOST === '127.0.0.1' || ENV_HOST === 'localhost' || ENV_HOST === '::1') {
-      return {
-        mode: 'env_local',
-        bindHosts: [ENV_HOST],
-        exposedLanIps: [],
-        disabledLanIps: allLanIps,
-      };
-    }
-    return {
-      mode: 'env_host',
-      bindHosts: [ENV_HOST],
-      exposedLanIps: [ENV_HOST],
-      disabledLanIps: allLanIps.filter((ip) => ip !== ENV_HOST),
-    };
-  }
+function includesAddress(hosts, ip) {
+  return hosts.includes(ip) || hosts.includes(isIP(ip) === 6 ? '::' : '0.0.0.0');
+}
 
-  const lanAccessEnabled = netConfig.lanAccessEnabled !== false;
-  const disabledSet = new Set(Array.isArray(netConfig.disabledLanIps) ? netConfig.disabledLanIps : []);
-  if (!lanAccessEnabled) {
-    return {
-      mode: 'local_only',
-      bindHosts: ['127.0.0.1'],
-      exposedLanIps: [],
-      disabledLanIps: allLanIps,
-    };
+function addressesForHosts(hosts, interfaces) {
+  return interfaces.map((item) => item.address).filter((ip) => includesAddress(hosts, ip));
+}
+
+export function resolveBindPlan(netConfig, interfaces, envHost = '') {
+  const allLanIps = interfaces.map((item) => item.address);
+  const bindHosts = [];
+  let mode;
+  if (envHost) {
+    const host = normalizeIp(envHost.replace(/^\[(.*)\]$/, '$1')) || envHost;
+    bindHosts.push(host);
+    if (STACKS.some((s) => host === s.any)) mode = 'env_all';
+    else if (host === 'localhost' || STACKS.some((s) => host === s.local)) mode = 'env_local';
+    else mode = 'env_host';
+  } else {
+    // Keep both loopback sockets stable. Explicit sockets allow a live switch
+    // between all addresses and a subset without overlapping wildcard binds.
+    bindHosts.push(...STACKS.map((s) => s.local));
+    const choices = addressChoices(interfaces, netConfig);
+    for (const item of choices) {
+      if (!item.available || !lanFamilyEnabled(netConfig, item.family)) continue;
+      if ((netConfig.lanBindings && !netConfig.customLanAccess) || item.selected) bindHosts.push(item.address);
+    }
+    mode = bindHosts.length === 2 ? 'local_only' : bindHosts.length === allLanIps.length + 2 ? 'all' : 'selected';
   }
-  if (disabledSet.size === 0) {
-    return {
-      mode: 'all',
-      bindHosts: ['0.0.0.0'],
-      exposedLanIps: allLanIps,
-      disabledLanIps: [],
-    };
-  }
-  const enabledLanIps = allLanIps.filter((ip) => !disabledSet.has(ip));
-  const disabledLanIps = allLanIps.filter((ip) => disabledSet.has(ip));
-  if (enabledLanIps.length === 0) {
-    return {
-      mode: 'local_only',
-      bindHosts: ['127.0.0.1'],
-      exposedLanIps: [],
-      disabledLanIps: allLanIps,
-    };
-  }
+  const exposedLanIps = addressesForHosts(bindHosts, interfaces);
   return {
-    mode: 'selected',
-    bindHosts: ['127.0.0.1', ...enabledLanIps],
-    exposedLanIps: enabledLanIps,
-    disabledLanIps,
+    mode, bindHosts, exposedLanIps,
+    disabledLanIps: allLanIps.filter((ip) => !exposedLanIps.includes(ip)),
   };
+}
+
+export function prepareNetworkPatch(body, config, interfaces) {
+  const patch = {};
+  if (body.port !== undefined) {
+    const port = Number(body.port);
+    if (!['number', 'string'].includes(typeof body.port) || !Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error('端口号必须为 1 - 65535 之间的整数');
+    }
+    patch.port = port;
+  }
+  for (const field of ['lanAccessEnabled', 'ipv4LanEnabled', 'ipv6LanEnabled', 'customLanAccess']) {
+    if (body[field] === undefined) continue;
+    if (typeof body[field] !== 'boolean') throw new Error('网络监听开关必须为布尔值');
+    patch[field] = body[field];
+  }
+  if (body.selectedLanKeys !== undefined) {
+    if (body.disabledLanIps !== undefined) throw new Error('不能同时指定启用和禁用的地址列表');
+    if (patch.customLanAccess === undefined) throw new Error('请选择监听地址模式');
+    const choices = addressChoices(interfaces, config);
+    patch.lanBindings = selectBindings(choices, body.selectedLanKeys, config.lanBindings || []);
+    patch.disabledLanIps = [];
+  } else if (body.disabledLanIps !== undefined) {
+    // Compatibility with the old IP exclusion form.
+    patch.disabledLanIps = normalizeIpList(body.disabledLanIps, { strict: true });
+    patch.lanBindings = null;
+  } else if (patch.customLanAccess !== undefined) {
+    throw new Error('缺少所选网卡地址');
+  }
+  return patch;
 }
 
 function sameSortedArray(a, b) {
@@ -98,56 +113,58 @@ export function createNetwork(store, env = process.env, listInterfaces = getLanI
   const ENV_HOST = String(env.HOST || '').trim();
   const port = Number(env.PORT);
   const ENV_PORT = Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
-  const startupNetSnapshot = store.getPublicConfig();
-  const activePort = ENV_PORT ?? startupNetSnapshot.port;
+  const initial = store.getPublicConfig();
+  const activePort = ENV_PORT ?? initial.port;
   const interfaces = listInterfaces();
-  const plan = resolveBindPlan(startupNetSnapshot, interfaces, ENV_HOST);
+  const plan = resolveBindPlan(initial, interfaces, ENV_HOST);
   const runtime = {
-    activeBindPlan: plan, activeBoundLanIps: [], activeBindWarnings: [],
-    interfaces, activePort, ENV_HOST, ENV_PORT, buildNetworkConfigPayload,
-    url: localUrl(ENV_HOST, activePort),
+    activeBindPlan: plan, activeBoundHosts: [], activeBindWarnings: [],
+    interfaces, listInterfaces, activePort, ENV_HOST, ENV_PORT, buildNetworkConfigPayload,
+    updateSettings: (input) => store.updateConfig(prepareNetworkPatch(input, store.getPublicConfig(), listInterfaces())),
+    managed: false,
+    url: localUrl(ENV_HOST ? plan.bindHosts[0] : '', activePort),
   };
 
   function buildNetworkConfigPayload() {
-    const { activeBindPlan, activeBoundLanIps, activeBindWarnings } = runtime;
+    const { activeBindPlan, activeBoundHosts, activeBindWarnings, activePort } = runtime;
     const pubCfg = store.getPublicConfig();
     const interfaces = listInterfaces();
     const ifaceIpSet = new Set(interfaces.map((i) => i.address));
     const savedPlan = resolveBindPlan(pubCfg, interfaces, ENV_HOST);
-    const activeLanSet = new Set(activeBoundLanIps);
-    const disabledSet = new Set(pubCfg.disabledLanIps || []);
+    const activeLanIps = addressesForHosts(activeBoundHosts, interfaces);
+    const activeLoopbacks = STACKS.map((s) => s.local).filter((ip) => includesAddress(activeBoundHosts, ip));
     const portChanged = !ENV_PORT && pubCfg.port !== activePort;
-    const lanChanged = !ENV_HOST && (
-      pubCfg.lanAccessEnabled !== startupNetSnapshot.lanAccessEnabled
-      || !sameSortedArray(pubCfg.disabledLanIps, startupNetSnapshot.disabledLanIps)
-      || (activeBindPlan && (
-        savedPlan.mode !== activeBindPlan.mode
-        || !sameSortedArray(savedPlan.exposedLanIps, activeBoundLanIps)
-      ))
-    );
-    const restartRequired = Boolean(portChanged || lanChanged);
+    const lanChanged = !ENV_HOST && !sameSortedArray(savedPlan.bindHosts, activeBindPlan.bindHosts);
+    const restartRequired = !runtime.managed && Boolean(portChanged || lanChanged);
 
     return {
       activePort,
+      managed: runtime.managed,
+      passwordRequired: store.getWebAuthState?.().enabled ?? false,
       savedPort: pubCfg.port,
       portChanged,
       portViaEnv: Boolean(ENV_PORT),
       hostViaEnv: Boolean(ENV_HOST),
       envHost: ENV_HOST || '',
       activeLanMode: activeBindPlan?.mode || 'all',
-      activeLanIps: [...activeBoundLanIps],
+      activeLanIps,
+      activeLoopbacks,
+      activeBoundHosts: [...activeBoundHosts],
       activeBindWarnings: [...activeBindWarnings],
       lanAccessEnabled: pubCfg.lanAccessEnabled,
+      ipv4LanEnabled: pubCfg.ipv4LanEnabled,
+      ipv6LanEnabled: pubCfg.ipv6LanEnabled,
+      customLanAccess: pubCfg.customLanAccess,
       disabledLanIps: [...pubCfg.disabledLanIps],
       staleDisabledIps: pubCfg.disabledLanIps.filter((ip) => !ifaceIpSet.has(ip)),
       savedLanMode: savedPlan.mode,
       savedExposedLanIps: savedPlan.exposedLanIps,
       lanChanged,
       restartRequired,
-      interfaces: interfaces.map((item) => ({
+      interfaces: addressChoices(interfaces, pubCfg).map((item) => ({
         ...item,
-        savedEnabled: pubCfg.lanAccessEnabled && !disabledSet.has(item.address),
-        currentlyListening: activeLanSet.has(item.address),
+        savedEnabled: item.available && savedPlan.exposedLanIps.includes(item.address),
+        currentlyListening: item.available && activeLanIps.includes(item.address),
       })),
     };
   }
@@ -155,7 +172,7 @@ export function createNetwork(store, env = process.env, listInterfaces = getLanI
   return runtime;
 }
 
-function localUrl(host, port) {
-  const address = !host || host === '0.0.0.0' || host === '::' ? 'localhost' : host;
-  return `http://${isIP(address) === 6 ? '[' + address + ']' : address}:${port}`;
+export function localUrl(host, port) {
+  const address = STACKS.find((s) => host === s.any)?.local || host || 'localhost';
+  return formatEndpoint(address, port);
 }
