@@ -95,6 +95,12 @@ export function prepareNetworkPatch(body, config, interfaces) {
   } else if (body.disabledLanIps !== undefined) {
     // Compatibility with the old IP exclusion form.
     patch.disabledLanIps = normalizeIpList(body.disabledLanIps, { strict: true });
+    // A cached IPv4-only page also lists IPv6 now, but cannot convey the
+    // protocol switch. Never acknowledge an ambiguous selection as applied.
+    if (body.lanAccessEnabled === true && body.ipv6LanEnabled === undefined &&
+        patch.disabledLanIps.some((ip) => isIP(ip) === 6)) {
+      throw Object.assign(new Error('当前是旧版设置页，请按 Ctrl+F5 刷新后重新勾选地址并保存。'), { statusCode: 409 });
+    }
     patch.lanBindings = null;
   } else if (patch.customLanAccess !== undefined) {
     throw new Error('缺少所选网卡地址');

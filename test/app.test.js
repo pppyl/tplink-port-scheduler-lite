@@ -11,7 +11,7 @@ import { LocalSwitchManager } from '../src/drivers/index.js';
 import { SlpLocalSwitchClient } from '../src/drivers/slpLocalDriver.js';
 import { getLocalMinuteInfo } from '../src/scheduler.js';
 
-async function fixture(t, interfaces = []) {
+async function fixture(t, interfaces = [], onRestart = null) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tplink-api-'));
   const store = new Store(path.join(dir, 'store.json'));
   const driver = new SlpLocalSwitchClient({ host: 'mock.invalid' });
@@ -26,7 +26,7 @@ async function fixture(t, interfaces = []) {
   const client = { listDevices: async () => [], clearSession() {} };
   const localSwitchManager = { getClient: async () => driver, invalidate() {} };
   const network = createNetwork(store, {}, () => interfaces);
-  const app = createApp({ store, client, localSwitchManager, network, legacyStorePath: path.join(dir, 'old.json') });
+  const app = createApp({ store, client, localSwitchManager, network, onRestart, legacyStorePath: path.join(dir, 'old.json') });
   const server = http.createServer(app.handleHttpRequest);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
@@ -42,13 +42,13 @@ async function fixture(t, interfaces = []) {
     assert.equal(response.status, status, route + ': ' + (data.error || response.status));
     return data;
   };
-  return { store, writes, url, api, scheduler: app.scheduler, devices: app.deviceService };
+  return { store, writes, url, api, network, scheduler: app.scheduler, devices: app.deviceService };
 }
 
 test('HTTP API and scheduler use the same SLP write units with local device data', async (t) => {
   const { api, url, writes, store } = await fixture(t);
   for (const file of ['/', '/app.js', '/rateLimits.js', '/policyRates.js', '/policyDisplay.js', '/ports.js',
-    '/rateControls.js', '/display.js', '/speedChart.js', '/networkSettings.js', '/networkAddresses.js']) {
+    '/rateControls.js', '/display.js', '/speedChart.js', '/networkSettings.js', '/networkAddresses.js', '/serviceRestart.js']) {
     const response = await fetch(url + file);
     assert.equal(response.status, 200);
     await response.text();
@@ -83,6 +83,58 @@ test('HTTP API and scheduler use the same SLP write units with local device data
   await api('local-switches/' + sw.id, 'DELETE');
   assert.deepEqual(store.getPortComments(sw.deviceIndex), {});
   assert.equal(store.getPolicy(policy.id).enabled, false);
+});
+
+test('service restart requires explicit confirmation for the current instance and rejects busy or repeated requests', async (t) => {
+  let count = 0;
+  const { api, scheduler, network, url, devices } = await fixture(t, [], () => { count++; });
+  const { service } = await api('config');
+  assert.ok(service.canRestart);
+  assert.deepEqual((await api('status')).service, service);
+  const body = { instanceId: service.instanceId, confirm: true };
+  const path = 'service/restart';
+  await api(path, 'GET', undefined, 404);
+  await api(path, 'POST', { ...body, confirm: false }, 400);
+  await api(path, 'POST', { ...body, instanceId: 'previous' }, 409);
+  const wrongOrigin = await fetch(url + '/api/' + path, {
+    method: 'POST', body: JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', Origin: 'https://other.invalid' },
+  });
+  assert.equal(wrongOrigin.status, 403);
+  scheduler.active.set('test', Promise.resolve());
+  await api(path, 'POST', body, 409);
+  scheduler.active.clear();
+  devices.queues.set('cloud', Promise.resolve());
+  await api(path, 'POST', body, 409);
+  devices.queues.clear();
+  network.saving = true;
+  await api(path, 'POST', body, 409);
+  network.saving = false;
+  assert.equal(count, 0);
+  const result = await api(path, 'POST', body, 202);
+  assert.equal(result.instanceId, body.instanceId);
+  await api(path, 'POST', body, 409);
+  assert.equal(count, 1);
+});
+
+test('restart uses the website access gate and does not run when the app has no process manager', async (t) => {
+  const { api, store } = await fixture(t);
+  const { service } = await api('config');
+  assert.equal(service.canRestart, false);
+  const body = { confirm: true, instanceId: service.instanceId };
+  await api('service/restart', 'POST', body, 403);
+  store.setWebPassword('local-test-only');
+  assert.equal((await api('service/restart', 'POST', body, 401)).requireWebAuth, true);
+});
+
+test('stale network forms cannot silently discard an IPv6 selection', async (t) => {
+  const { api, store } = await fixture(t);
+  const before = store.getPublicConfig();
+  const result = await api('network-config', 'PUT', {
+    port: 4820, lanAccessEnabled: true, disabledLanIps: ['192.0.2.1', 'fe80::1%12'],
+  }, 409);
+  assert.match(result.error, /刷新/);
+  assert.deepEqual(store.getPublicConfig(), before);
 });
 
 test('per-port HTTP policy persists, clones, runs once per minute and switches back to uniform', async (t) => {

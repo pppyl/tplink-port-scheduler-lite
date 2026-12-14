@@ -81,12 +81,18 @@ export function createNetworkSettings({ api, toast }) {
       input.disabled = locked || !custom.checked || (input.hasAttribute('data-offline') && !input.checked);
     }
     const warnings = [...net.activeBindWarnings];
+    const oldSelection = !dirty && !net.hostViaEnv && net.lanAccessEnabled && net.customLanAccess &&
+      !net.ipv6LanEnabled && net.disabledLanIps.some((ip) => ip.includes(':')) &&
+      net.interfaces.some((i) => i.family === 'IPv6' && i.available && !net.disabledLanIps.includes(i.address));
+    if (oldSelection) {
+      warnings.push('旧页面的 IPv6 选择未生效。需要对外访问时，请重新勾选下方的 IPv6 地址并保存，无需重启。');
+    }
     if (net.hostViaEnv) warnings.push(`HOST=${net.envHost} 已指定监听地址，无法在此修改。`);
     if (net.portViaEnv) warnings.push(`PORT=${net.activePort} 已指定端口，无法在此修改。`);
     if (custom.checked && net.interfaces.some((i) => !i.available && selected.has(i.key))) {
       warnings.push('部分所选地址不可用，网卡恢复后将自动重试。');
     }
-    if (custom.checked && families.some(({ family }) => switches[family].checked &&
+    if (!oldSelection && custom.checked && families.some(({ family }) => switches[family].checked &&
         !net.interfaces.some((i) => i.family === family && selected.has(i.key)))) {
       warnings.push('已开启的协议若未勾选地址，只保留本机访问。');
     }
@@ -187,7 +193,7 @@ export function createNetworkSettings({ api, toast }) {
   });
 
   async function reload(manual) {
-    if (saving) return;
+    if (saving || form.inert) return;
     const token = ++request;
     try {
       const { network } = await api('/api/network-config');
@@ -243,5 +249,9 @@ export function createNetworkSettings({ api, toast }) {
       controls();
     }
   });
-  return { sync };
+  return {
+    sync,
+    get dirty() { return dirty; },
+    get saving() { return saving; },
+  };
 }

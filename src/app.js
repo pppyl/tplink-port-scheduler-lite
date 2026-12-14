@@ -8,6 +8,7 @@ import { PortScheduler } from './scheduler.js';
 import { DeviceService } from './deviceService.js';
 import { createNetwork } from './network.js';
 import { createRequestHandler } from './http.js';
+import { createServiceControl } from './serviceControl.js';
 import { webAuth } from './routes/webAuth.js';
 import { settings } from './routes/settings.js';
 import { cloud } from './routes/cloud.js';
@@ -52,16 +53,18 @@ export function createApp({
   localSwitchManager = new LocalSwitchManager((id) => store.getLocalSwitch(id)),
   legacyStorePath = LEGACY_LOCAL_STORE_PATH,
   network = createNetwork(store),
+  onRestart = null,
 } = {}) {
   const deviceService = new DeviceService(store, client, localSwitchManager);
   const scheduler = new PortScheduler(store, deviceService);
+  const service = createServiceControl(onRestart);
   const services = {
-    store, client, localSwitchManager, scheduler, deviceService, network,
+    store, client, localSwitchManager, scheduler, deviceService, network, service,
     loginAttemptMap: new Map(), legacyStorePath,
     inspectLegacyLocalStore: () => inspectLegacyLocalStore(store, legacyStorePath),
   };
   // The first handler enforces the access gate before any management route.
-  const routes = [webAuth, settings, cloud, localSwitches, devices, vlans, policies];
+  const routes = [webAuth, service.route, settings, cloud, localSwitches, devices, vlans, policies];
   const handleHttpRequest = createRequestHandler(routes, services);
   return { handleHttpRequest, scheduler, deviceService, network, store };
 }

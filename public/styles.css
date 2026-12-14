@@ -2091,6 +2091,17 @@ body {
   gap: 12px;
 }
 
+.service-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+#btn-restart-service { color: var(--primary); border-color: #bfdbfe; }
+#btn-restart-service:hover:not(:disabled) { background: var(--primary-soft); }
+#btn-restart-service[aria-busy="true"] svg { animation: spinAnim 1s linear infinite; }
+
 .net-field {
   justify-content: space-between;
   border: 1px solid var(--border);

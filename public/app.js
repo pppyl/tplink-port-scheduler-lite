@@ -6,6 +6,7 @@ import { renderPolicyTargets } from './policyDisplay.js';
 import { formatPortArrToStr } from './ports.js';
 import { bindSegmentedControls, createPolicyRateEditor, getRateControl, setRateControl } from './rateControls.js';
 import { createNetworkSettings } from './networkSettings.js';
+import { createServiceRestart } from './serviceRestart.js';
 
 // Keep slow responses from overwriting a newer view or a completed edit.
 const requests = new Map();
@@ -1613,6 +1614,7 @@ function renderLogs() {
 
 // ---------- Settings ----------
 const networkSettings = createNetworkSettings({ api, toast });
+const serviceRestart = createServiceRestart(api, networkSettings);
 
 async function loadConfig() {
   try {
@@ -1628,6 +1630,7 @@ async function loadConfig() {
     document.getElementById('cfg-retry-delay').value = data.config.retryDelaySec ?? 10;
 
     networkSettings.sync(data.network);
+    serviceRestart.sync(data.service);
   } catch (err) {
     toast(`读取配置失败: ${err.message}`, 'error');
   }
@@ -2732,13 +2735,15 @@ async function handleImportLegacyLocal() {
 
 async function bootstrapAfterWebAuth() {
   await loadStatus();
-  if (!state.status?.hasAnyMode) {
+  const restarted = serviceRestart.restored(state.status);
+  if (!state.status?.hasAnyMode && !restarted) {
     showLoginScreen();
     return;
   }
   showAppShell();
   await loadDevices(false);
   await loadPolicies();
+  if (restarted) switchView('settings');
 }
 
 async function init() {

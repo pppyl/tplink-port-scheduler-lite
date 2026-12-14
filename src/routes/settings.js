@@ -2,7 +2,7 @@ import { sendJson, readJsonBody } from '../http.js';
 import { computeNextRun } from '../scheduler.js';
 import { KBPS_PER_MBPS } from '../../public/rateLimits.js';
 
-export async function settings({ req, res, method, pathname }, { store, client, scheduler, inspectLegacyLocalStore, network: runtime }) {
+export async function settings({ req, res, method, pathname }, { store, client, scheduler, service, inspectLegacyLocalStore, network: runtime }) {
   const { activePort, ENV_PORT, ENV_HOST, buildNetworkConfigPayload } = runtime;
   // GET /api/status
   if (method === 'GET' && pathname === '/api/status') {
@@ -23,6 +23,7 @@ export async function settings({ req, res, method, pathname }, { store, client, 
     const netCfg = buildNetworkConfigPayload();
     return sendJson(res, 200, {
       serverTime: now.toISOString(),
+      service: service.status(req, store),
       kbpsPerMbps: KBPS_PER_MBPS,
       supportsPortRates: true,
       serverLocalTime: now.toLocaleString('zh-CN', { hour12: false }),
@@ -64,6 +65,7 @@ export async function settings({ req, res, method, pathname }, { store, client, 
   // GET /api/config
   if (method === 'GET' && pathname === '/api/config') {
     return sendJson(res, 200, {
+      service: service.status(req, store),
       config: {
         ...store.getPublicConfig(),
         activePort,
@@ -86,7 +88,15 @@ export async function settings({ req, res, method, pathname }, { store, client, 
     const body = await readJsonBody(req);
     const portOnly = pathname === '/api/server-port';
     if (portOnly && body.port === undefined) throw new Error('缺少监听端口');
-    await runtime.updateSettings(portOnly ? { port: body.port } : body);
+    if (runtime.saving || service.status(req, store).restarting) {
+      return sendJson(res, 409, { error: '正在保存设置或重启服务，请稍后重试' });
+    }
+    runtime.saving = true;
+    try {
+      await runtime.updateSettings(portOnly ? { port: body.port } : body);
+    } finally {
+      runtime.saving = false;
+    }
     const network = buildNetworkConfigPayload();
     return sendJson(res, 200, {
       ok: true,

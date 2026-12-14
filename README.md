@@ -2,6 +2,12 @@
 
 一个零外部依赖的轻量级管理网站，同时支持 **TP-LINK 商用云平台（`smbcloud.tp-link.com.cn`）** 与 **本地局域网/公网反代直连交换机（Easy Smart / 新版 SLP JSON）**，提供端口实时监控、定时限速、802.1Q VLAN / PVID 配置与网站纯密码访问保护。
 
+## 在网页上重启控制台
+
+启动新版后，在「系统设置 → 服务端口与网络监听」右上角点击「重启服务」并确认。控制台使用已保存的配置重新启动，网页确认新服务和调度器恢复后自动返回设置页。交换机本身继续运行。设备任务执行中或网络设置正在保存时，请等待操作完成后再重启。
+
+保存监听设置即可切换端口和地址。若旧页面还显示「重启后开启」，请按 Ctrl+F5 刷新，重新核对要启用的地址并保存。重启不会自动启用未保存的地址。
+
 ## 1.4 版 IPv4 与 IPv6 网络监听
 
 升级时保留原来的 `data/` 目录，重启一次服务并刷新网页。旧配置不会自动开启 IPv6 对外监听。此后在「系统设置 → 服务端口与网络监听」中保存地址或端口即可立即生效，调度器会继续运行。
@@ -77,7 +83,7 @@ node src/server.js
 
 ## 代码结构与执行规则
 
-- `src/server.js` 启动调度和关闭服务。`src/app.js` 组装应用，导入模块不会启动监听。
+- `src/server.js` 管理服务进程，仅在收到明确重启请求且原进程退出后启动替代进程。`src/service.js` 管理监听、调度和关闭流程。`src/app.js` 组装应用，导入模块不会启动监听。
 - `src/ipAddresses.js` 与 `src/network.js` 识别网卡、解析地址并计算应监听的地址。`src/listeners.js` 先试绑新增地址，保存成功后才关闭旧监听。IPv6 套接字使用 Node.js 的 [ipv6Only](https://nodejs.org/api/net.html#serverlistenoptions-callback) 选项隔离 IPv4。链路本地地址保留 [网卡的 scopeid](https://nodejs.org/api/os.html#osnetworkinterfaces)，显示遵循 [RFC 9844 对区域标识的说明](https://www.rfc-editor.org/rfc/rfc9844.html#section-5)。
 - `src/http.js` 和 `src/routes/` 负责 HTTP 请求、网站登录、设置、设备、VLAN、策略和日志接口。
 - `src/deviceService.js` 统一设备读写。同一台本地设备的写入顺序执行，不同本地设备可并行。商云写入共用一条队列。

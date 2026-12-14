@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TP-LINK 交换机统一控制台（商云 + 本地直连）</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M6 12h20v9H6z' fill='white'/%3E%3Cpath stroke='%232563eb' stroke-width='3' d='M10 15v4m6-4v4m6-4v4'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/styles.css?v=18" />
+  <link rel="stylesheet" href="/styles.css?v=19" />
 </head>
 <body>
   <!-- Website Access Password Gate (Password-Only, No Username) -->
@@ -564,8 +564,19 @@
                 <h2>服务端口与网络监听</h2>
                 <p class="subtitle" id="lan-access-summary">正在读取当前监听状态…</p>
               </div>
-              <span class="pill pill-pvid" id="server-port-pill">当前运行端口 3780</span>
+              <div class="service-actions">
+                <span class="pill pill-pvid" id="server-port-pill">当前运行端口 3780</span>
+                <button type="button" class="btn btn-secondary" id="btn-restart-service" disabled
+                  title="重新启动控制台服务和调度器，交换机继续运行">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"/>
+                  </svg>
+                  <span>重启服务</span>
+                </button>
+              </div>
             </div>
+            <div id="service-restart-result" class="callout hidden" role="status" aria-live="polite"></div>
             <form id="network-config-form">
               <div class="net-switches">
                 <label class="net-field">
@@ -1022,6 +1033,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script type="module" src="/app.js?v=18"></script>
+  <script type="module" src="/app.js?v=19"></script>
 </body>
 </html>
