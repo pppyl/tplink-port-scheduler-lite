@@ -1,4 +1,4 @@
-import { escHtml, formatThroughput, orderPortsPhysical } from './display.js';
+import { escHtml, formatThroughput, orderPortsPhysical, renderLogChanges } from './display.js';
 import { renderSpeedChart, formatChartVal } from './speedChart.js';
 import { KBPS_PER_MBPS } from './rateLimits.js';
 import { describePortRates } from './policyRates.js';
@@ -1590,12 +1590,7 @@ function renderLogs() {
       let detailHtml = '';
       if (l.status === 'success' && Array.isArray(l.changes) && l.changes.length > 0) {
         const prefix = l.summary ? `<div style="font-weight:500;margin-bottom:3px;">${escHtml(l.summary)}</div>` : '';
-        detailHtml = `${prefix}<div class="change-list">${l.changes
-          .map((c) => {
-            const fmt = (v) => (v > 0 ? `${Number(v)} Mbps` : '不限速');
-            return `<div>端口${escHtml(c.portId)}: 入口 ${fmt(c.previousIngressMbps)} → <strong>${fmt(c.targetIngressMbps)}</strong> ｜ 出口 ${fmt(c.previousEgressMbps)} → <strong>${fmt(c.targetEgressMbps)}</strong></div>`;
-          })
-          .join('')}</div>`;
+        detailHtml = `${prefix}<div class="change-list">${renderLogChanges(l.changes)}</div>`;
       } else if (l.status === 'success' && l.summary) {
         detailHtml = `<div style="font-size:12.5px;">${escHtml(l.summary)}</div>`;
       } else if (l.error) {

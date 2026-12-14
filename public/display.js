@@ -15,6 +15,23 @@ export function formatThroughput(kbps) {
   return `${kbps} Kbps`;
 }
 
+// Group only identical before/after descriptions within one execution.
+export function renderLogChanges(changes) {
+  const rate = (value) => value > 0 ? `${Number(value)} Mbps` : '不限速';
+  const groups = new Map();
+  for (const change of changes) {
+    const ingress = `入口 ${rate(change.previousIngressMbps)} → <strong>${rate(change.targetIngressMbps)}</strong>`;
+    const egress = `出口 ${rate(change.previousEgressMbps)} → <strong>${rate(change.targetEgressMbps)}</strong>`;
+    const detail = `${ingress} ｜ ${egress}`;
+    if (!groups.has(detail)) groups.set(detail, new Set());
+    groups.get(detail).add(String(change.portId));
+  }
+  return [...groups].map(([detail, ids]) => {
+    const ports = [...ids].sort((a, b) => Number(a) - Number(b)).join('、');
+    return `<div>端口${escHtml(ports)}：${detail}</div>`;
+  }).join('');
+}
+
 /**
  * Physical switch front-panel layout: odd ports on top row (1,3,5...), even ports on bottom row (2,4,6...).
  */
