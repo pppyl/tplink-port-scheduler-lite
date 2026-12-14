@@ -33,16 +33,11 @@ function addressList(net) {
     const render = (entries) => entries.map((item) => addressRow(item, net.activePort)).join('');
     const regular = items.filter((item) => !item.linkLocal);
     const scoped = items.filter((item) => item.linkLocal);
-    const external = items.filter((item) => item.available && addressScope(item.address) === 'global');
-    const hint = family === 'IPv6' ? `<small class="net-public-note">${external.length
-      ? `外网访问需放行 IPv6 入站 TCP ${net.activePort}。当前使用 HTTP，公网访问建议通过 HTTPS 反向代理。`
-      : '当前没有检测到公网 IPv6 地址。'}</small>` : '';
     const more = !scoped.length ? '' : `<details class="net-scoped" ${scoped.some((item) => item.selected) ? 'open' : ''}>
       <summary>链路本地地址（${scoped.length}）</summary>
-      <small>% 后为本机接口编号，地址仅在对应链路内使用。</small>
       ${render(scoped)}</details>`;
     return `<section class="net-column" aria-label="${family} 网卡"><h3>${family}</h3>
-      ${regular.length ? render(regular) : '<small>未检测到常规地址</small>'}${hint}${more}</section>`;
+      ${regular.length ? render(regular) : '<small>未检测到常规地址</small>'}${more}</section>`;
   });
   return `<section class="net-column net-loopbacks"><h3>${net.hostViaEnv ? '本机' : '本机 · 始终保留'}</h3>
     ${local || '<small>当前未监听本机回环地址</small>'}</section>${columns.join('')}`;
