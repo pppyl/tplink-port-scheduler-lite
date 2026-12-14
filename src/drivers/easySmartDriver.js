@@ -1,8 +1,8 @@
 import http from 'node:http';
 import https from 'node:https';
 import crypto from 'node:crypto';
-import { kbpsToMbps, mbpsToKbps, normalizeRateConfig } from '../../public/rateLimits.js';
-import { normalizePortIds } from '../policy.js';
+import { kbpsToMbps } from '../../public/rateLimits.js';
+import { buildRatePlan, normalizeDriverRates, submitPortGroups } from './ratePlan.js';
 import {
   bitmaskToPortList,
   portListToUint32Mask,
@@ -712,58 +712,24 @@ export class EasySmartSwitchClient {
   /**
    * Read-before-write + post-write verification on local switch.
    */
-  async setPortRateLimits({ portIds, ingressConfig, egressConfig }) {
-    const normalizedIds = normalizePortIds(portIds);
-    const ingress = normalizeRateConfig(ingressConfig);
-    const egress = normalizeRateConfig(egressConfig);
-
+  async setPortRateLimits(request) {
+    const rates = normalizeDriverRates(request);
     const { ports: currentPorts, formMeta } = await this.getPorts();
-    const portMap = new Map(currentPorts.map((p) => [p.id, p]));
-
-    const changes = [];
+    const changes = buildRatePlan(rates, currentPorts).map(({ change }) => change);
     const batches = new Map();
 
-    for (const portId of normalizedIds) {
-      const current = portMap.get(portId);
-      if (!current) throw new Error(`交换机上不存在端口 ${portId}`);
-
-      const max = current.maxMbps || 1000;
-      if (ingress.mbps > max || egress.mbps > max) {
-        throw new Error(`端口 ${portId} 限速不能超过 ${max} Mbps`);
-      }
-      const nextIngressKbps = ingress.mode === 'keep' ? current.ingressKbps : mbpsToKbps(ingress.mbps);
-      const nextEgressKbps = egress.mode === 'keep' ? current.egressKbps : mbpsToKbps(egress.mbps);
-
-      const key = `${nextIngressKbps}:${nextEgressKbps}`;
+    for (const { portId, targetIngressKbps: ingressKbps, targetEgressKbps: egressKbps } of changes) {
+      const key = `${ingressKbps}:${egressKbps}`;
       if (!batches.has(key)) {
-        batches.set(key, { ingressKbps: nextIngressKbps, egressKbps: nextEgressKbps, portIds: [] });
+        batches.set(key, { ingressKbps, egressKbps, portIds: [] });
       }
       batches.get(key).portIds.push(portId);
-
-      changes.push({
-        portId,
-        previousIngressMbps: current.ingressMbps,
-        previousEgressMbps: current.egressMbps,
-        targetIngressMbps: kbpsToMbps(nextIngressKbps),
-        targetEgressMbps: kbpsToMbps(nextEgressKbps),
-        targetIngressKbps: nextIngressKbps,
-        targetEgressKbps: nextEgressKbps,
-      });
     }
 
-    const applyAllBatches = async (meta) => {
-      for (const batch of batches.values()) {
-        const res = await this._submitBandwidthBatch(
-          meta,
-          batch.portIds,
-          batch.ingressKbps,
-          batch.egressKbps
-        );
-        if (res.status >= 400) {
-          throw new Error(`下发限速失败 (HTTP ${res.status})`);
-        }
-      }
-    };
+    const applyAllBatches = (meta) => submitPortGroups(batches, async (batch) => {
+      const res = await this._submitBandwidthBatch(meta, batch.portIds, batch.ingressKbps, batch.egressKbps);
+      if (res.status >= 400) throw new Error(`HTTP ${res.status}`);
+    });
 
     const verifyApplied = async () => {
       const { ports: afterPorts } = await this.getPorts();

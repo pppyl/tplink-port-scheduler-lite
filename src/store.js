@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { KBPS_PER_MBPS } from '../public/rateLimits.js';
 import { migrateRateUnits } from './rateMigration.js';
-import { normalizePolicyInput } from './policy.js';
+import { combinePortRates, normalizePolicyInput } from './policy.js';
 
 export { normalizeRateConfig } from '../public/rateLimits.js';
 export { isLocalDeviceIndex, extractLocalSwitchId } from './policy.js';
@@ -609,13 +609,12 @@ export class Store {
     return policy;
   }
 
-  updatePolicy(id, input) {
-    const idx = this.data.policies.findIndex((p) => p.id === id);
-    if (idx === -1) return null;
-    const existing = this.data.policies[idx];
+  _updatedPolicy(existing, input) {
     const normalized = normalizePolicyInput(input, existing);
+    // Switching modes replaces all rate fields while preserving runtime data.
+    const { ingress, egress, portRates, ...metadata } = existing;
     const updated = {
-      ...existing,
+      ...metadata,
       ...normalized,
       id: existing.id,
       revision: (existing.revision ?? 0) + 1,
@@ -626,9 +625,29 @@ export class Store {
     if (updated.triggerTime !== existing.triggerTime) {
       updated.lastTriggeredKey = null;
     }
+    return updated;
+  }
+
+  updatePolicy(id, input) {
+    const idx = this.data.policies.findIndex((p) => p.id === id);
+    if (idx === -1) return null;
+    const updated = this._updatedPolicy(this.data.policies[idx], input);
     this.data.policies[idx] = updated;
     this.save();
     return updated;
+  }
+
+  mergePolicies(group) {
+    const merged = this._updatedPolicy(group[0], combinePortRates(group));
+    // Historical logs still refer to their original IDs. No previous result
+    // represents the entire new selection.
+    merged.lastRunAt = merged.lastRunStatus = merged.lastRunSummary = null;
+    const removed = new Set(group.slice(1).map((p) => p.id));
+    this.data.policies = this.data.policies
+      .filter((p) => !removed.has(p.id))
+      .map((p) => p.id === merged.id ? merged : p);
+    this.save();
+    return merged;
   }
 
   patchPolicyRuntime(id, patch) {

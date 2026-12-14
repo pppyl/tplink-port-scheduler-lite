@@ -9,6 +9,7 @@ import { Store } from '../src/store.js';
 import { createNetwork } from '../src/network.js';
 import { LocalSwitchManager } from '../src/drivers/index.js';
 import { SlpLocalSwitchClient } from '../src/drivers/slpLocalDriver.js';
+import { getLocalMinuteInfo } from '../src/scheduler.js';
 
 async function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tplink-api-'));
@@ -41,18 +42,19 @@ async function fixture(t) {
     assert.equal(response.status, status, route + ': ' + (data.error || response.status));
     return data;
   };
-  return { store, writes, url, api };
+  return { store, writes, url, api, scheduler: app.scheduler, devices: app.deviceService };
 }
 
 test('HTTP API and scheduler use the same SLP write units with local device data', async (t) => {
   const { api, url, writes, store } = await fixture(t);
-  for (const file of ['/', '/app.js', '/rateLimits.js', '/display.js', '/speedChart.js']) {
+  for (const file of ['/', '/app.js', '/rateLimits.js', '/policyRates.js', '/ports.js', '/rateControls.js', '/display.js', '/speedChart.js']) {
     const response = await fetch(url + file);
     assert.equal(response.status, 200);
     await response.text();
   }
   const status = await api('status');
   assert.equal(status.kbpsPerMbps, 1024);
+  assert.equal(status.supportsPortRates, true);
   assert.equal(status.schedulerRunning, false);
   const { switch: sw } = await api('local-switches', 'POST', {
     host: 'mock.invalid', skipVerify: true, name: 'Test',
@@ -80,6 +82,108 @@ test('HTTP API and scheduler use the same SLP write units with local device data
   await api('local-switches/' + sw.id, 'DELETE');
   assert.deepEqual(store.getPortComments(sw.deviceIndex), {});
   assert.equal(store.getPolicy(policy.id).enabled, false);
+});
+
+test('per-port HTTP policy persists, clones, runs once per minute and switches back to uniform', async (t) => {
+  const { store, api, writes, scheduler, devices } = await fixture(t);
+  const { deviceIndex } = store.addLocalSwitch({ host: 'mock.invalid' });
+  const portRates = {
+    1: { ingress: { mode: 'keep' }, egress: { mode: 'limit', mbps: 6 } },
+    2: { ingress: { mode: 'limit', mbps: 60 }, egress: { mode: 'unlimited' } },
+  };
+  const { policy } = await api('policies', 'POST', {
+    deviceIndex, name: '白天', ports: [2, 1], triggerTime: '00:02', portRates,
+  }, 201);
+  assert.deepEqual(policy.ports, ['1', '2']);
+  assert.equal('ingress' in policy, false);
+  const path = 'policies/' + policy.id;
+  await api(path, 'PUT', { name: '白天限速' });
+  await api(path, 'PUT', { ports: [1] }, 400);
+  await api(path, 'PUT', { ingress: { mode: 'limit', mbps: 100 } }, 400);
+  const { policy: copy } = await api(path + '/clone', 'POST', {}, 201);
+  assert.deepEqual(copy.portRates, policy.portRates);
+  await api('policies/' + copy.id, 'PUT', { enabled: false, portRates: { 1: portRates[2] } });
+  assert.deepEqual(new Store(store.filePath).getPolicy(policy.id).portRates, policy.portRates);
+  const now = new Date(2026, 11, 14, 0, 2, 10);
+  scheduler.tick(now);
+  scheduler.tick(now);
+  await devices.drain();
+  assert.deepEqual(writes.map(({ port }) => [port.filter[0].id, port.para.ingress_bandwidth, port.para.egress_bandwidth]), [
+    ['1', '19000', '1800'], ['2', 'f000', '0'],
+  ]);
+  const logs = (await api('logs')).logs;
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].triggerType, 'schedule');
+  assert.equal(logs[0].changes.length, 2);
+  assert.deepEqual(logs[0].portRates, policy.portRates);
+  assert.match(store.getPolicy(policy.id).lastRunSummary, /端口 1.*出口 6 Mbps.*端口 2.*入口 60 Mbps/);
+  await api(path + '/run', 'POST');
+  assert.equal(writes.length, 4);
+  const { policy: uniform } = await api(path, 'PUT', { portRates: null, ingress: { mode: 'limit', mbps: 10 } });
+  assert.equal('portRates' in uniform, false);
+  assert.equal(uniform.egress.mode, 'keep');
+  await api(path + '/run', 'POST');
+  assert.equal(writes[4].port.filter[0].id, '1-2');
+  assert.deepEqual((await api('logs')).logs[1].portRates, policy.portRates);
+  const endpoint = 'devices/' + encodeURIComponent(deviceIndex) + '/ports/apply';
+  await api(endpoint, 'POST', { ports: [1], portRates }, 400);
+  assert.equal(writes.length, 5);
+  const manual = await api(endpoint, 'POST', { portRates });
+  assert.equal(manual.result.appliedCount, 2);
+  assert.deepEqual(manual.log.portRates, policy.portRates);
+});
+
+test('compatible 00:02 policies merge in one save, retain history and reject stale or in-flight proposals', async (t) => {
+  const { api, store, scheduler, writes } = await fixture(t);
+  const { deviceIndex } = store.addLocalSwitch({ host: 'mock.invalid' });
+  for (const [ports, mbps] of [[[4, 6, 10], 100], [[12], 6], [[2], 60]]) {
+    store.createPolicy({ name: '白天', deviceIndex, triggerTime: '00:02', ports, ingress: { mode: 'limit', mbps } });
+  }
+  const [first, second] = (await api('policies')).policies;
+  const endpoint = 'policies/' + first.id + '/merge';
+  const proposal = { sources: first.mergeSources };
+  assert.equal(proposal.sources.length, 3);
+  const history = store.addLog({ policyId: second.id, status: 'success' });
+  await api(endpoint, 'POST', { sources: proposal.sources.slice(1) }, 409);
+  scheduler.active.set(second.id, Promise.resolve());
+  await api(endpoint, 'POST', proposal, 409);
+  scheduler.active.delete(second.id);
+  store.patchPolicyRuntime(first.id, { lastTriggeredKey: getLocalMinuteInfo().minuteKey });
+  await api(endpoint, 'POST', proposal, 409);
+  store.patchPolicyRuntime(first.id, { lastTriggeredKey: null });
+  store.updatePolicy(second.id, { ingress: { mode: 'limit', mbps: 6 } });
+  await api(endpoint, 'POST', proposal, 409);
+  const sources = (await api('policies')).policies[0].mergeSources;
+  const save = store._writeSync.bind(store);
+  store._writeSync = () => { throw new Error('disk full'); };
+  await api(endpoint, 'POST', { sources }, 500);
+  assert.equal(store.listPolicies().length, 3);
+  let saves = 0;
+  store._writeSync = (data) => { saves++; save(data); };
+  const { policy } = await api(endpoint, 'POST', { sources });
+  assert.equal(saves, 1);
+  assert.equal(policy.id, first.id);
+  assert.equal(policy.lastRunAt, null);
+  assert.deepEqual(policy.ports, ['2', '4', '6', '10', '12']);
+  assert.deepEqual(policy.ports.map((id) => policy.portRates[id].ingress.mbps), [60, 100, 100, 100, 6]);
+  assert.ok(policy.ports.every((id) => policy.portRates[id].egress.mode === 'keep'));
+  assert.equal('ingress' in policy, false);
+  const reloaded = new Store(store.filePath);
+  assert.equal(reloaded.listPolicies().length, 1);
+  assert.deepEqual(reloaded.getPolicy(first.id).portRates, policy.portRates);
+  assert.deepEqual(reloaded.listLogs(), [history]);
+  assert.equal(writes.length, 0);
+  await api(endpoint, 'POST', { sources }, 409);
+  await api('policies/' + first.id, 'PUT', { revision: 0, portRates: null, ingress: first.ingress, ports: first.ports }, 409);
+  for (const [action, method] of [['/toggle', 'PATCH'], ['/clone', 'POST'], ['/run', 'POST'], ['', 'DELETE']]) {
+    await api('policies/' + first.id + action, method, { revision: 0 }, 409);
+  }
+  assert.equal(writes.length, 0);
+  assert.deepEqual(store.getPolicy(first.id).portRates, policy.portRates);
+  const current = await api('policies/' + first.id + '/toggle', 'PATCH', { revision: policy.revision });
+  assert.equal(current.policy.enabled, false);
+  await api('policies/' + first.id, 'DELETE', { revision: current.policy.revision });
+  assert.equal(store.listPolicies().length, 0);
 });
 
 test('invalid writes are rejected before dispatch and malformed JSON gets a useful error', async (t) => {

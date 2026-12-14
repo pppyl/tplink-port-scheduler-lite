@@ -23,6 +23,7 @@ export async function settings({ req, res, method, pathname }, { store, client, 
     return sendJson(res, 200, {
       serverTime: now.toISOString(),
       kbpsPerMbps: KBPS_PER_MBPS,
+      supportsPortRates: true,
       serverLocalTime: now.toLocaleString('zh-CN', { hour12: false }),
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       serverPort: activePort,

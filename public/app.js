@@ -1,6 +1,9 @@
 import { escHtml, formatThroughput, orderPortsPhysical } from './display.js';
 import { renderSpeedChart, formatChartVal } from './speedChart.js';
-import { KBPS_PER_MBPS, normalizeRateConfig, RATE_PRESETS } from './rateLimits.js';
+import { KBPS_PER_MBPS } from './rateLimits.js';
+import { describePortRates, groupPortRates } from './policyRates.js';
+import { formatPortArrToStr } from './ports.js';
+import { bindSegmentedControls, createPolicyRateEditor, getRateControl, setRateControl } from './rateControls.js';
 
 // Keep slow responses from overwriting a newer view or a completed edit.
 const requests = new Map();
@@ -36,6 +39,7 @@ const state = {
   vlanModalPortStates: new Map(), // portNumber -> 'none' | 'untag' | 'tag'
   portFilter: 'all',
   modalSelectedPorts: new Set(),
+  modalRevision: null,
   manualContext: null,
   serverTimeOffsetMs: 0,
   chart: {
@@ -55,7 +59,10 @@ const DAY_LABELS = { 0: '周日', 1: '周一', 2: '周二', 3: '周三', 4: '周
 
 // ---------- API Helper ----------
 async function api(url, options = {}) {
-  if (options.body && (options.body.ingress || options.body.egress) &&
+  if (options.body?.portRates && !state.status?.supportsPortRates) {
+    throw new Error('当前服务端不支持按端口限速，请重启服务并刷新页面');
+  }
+  if (options.body && (options.body.ingress || options.body.egress || options.body.portRates) &&
       state.status?.kbpsPerMbps !== KBPS_PER_MBPS) {
     throw new Error('服务端尚未启用 1024 换算，请重启服务并刷新页面后再设置限速');
   }
@@ -128,6 +135,24 @@ function renderRatePill(cfg) {
     return '<span class="pill pill-unlimited">不限速</span>';
   }
   return `<span class="pill pill-limit">${escHtml(cfg.mbps)} Mbps</span>`;
+}
+
+function renderPolicyRates(policy) {
+  if (!policy.portRates) {
+    return `<div class="rate-pair">
+      <div class="rate-line"><span class="rate-dir">入口</span>${renderRatePill(policy.ingress)}</div>
+      <div class="rate-line"><span class="rate-dir">出口</span>${renderRatePill(policy.egress)}</div>
+    </div>`;
+  }
+  const groups = groupPortRates(policy);
+  const rows = groups.map(({ ports, ingress, egress }) => `<div class="policy-rate-group">
+    <span class="pill pill-port">端口 ${formatPortArrToStr(ports, '、')}</span>
+    <span class="rate-line">入口 ${renderRatePill(ingress)}</span>
+    <span class="rate-line">出口 ${renderRatePill(egress)}</span>
+  </div>`);
+  const extra = rows.length > 4
+    ? `<details><summary>其余 ${rows.length - 4} 组限速</summary>${rows.slice(4).join('')}</details>` : '';
+  return `<div class="policy-rate-groups">${rows.slice(0, 4).join('')}${extra}</div>`;
 }
 
 function showWebAuthScreen(mode = 'unlock') {
@@ -332,7 +357,7 @@ async function loadStatus() {
       document.getElementById('stat-next-time').textContent =
         `${formatNextRun(data.nextPolicy.nextRunAt)} · ${data.nextPolicy.name}`;
       document.getElementById('stat-next-detail').textContent =
-        `${data.nextPolicy.deviceName} · 端口 ${data.nextPolicy.ports.join(', ')}`;
+        `${data.nextPolicy.deviceName} · 端口 ${formatPortArrToStr(data.nextPolicy.ports, '、')}`;
     } else {
       document.getElementById('stat-next-time').textContent = '暂无待执行策略';
       document.getElementById('stat-next-detail').textContent = '点击右上角“新建定时策略”开始配置';
@@ -1003,14 +1028,17 @@ function startInlinePortCommentEdit(deviceIndex, portId) {
 
 // ---------- Policies ----------
 async function loadPolicies() {
+  const latest = beginRequest('policies');
   setRefreshStamp('policies-refresh-stamp', 'loading', '刷新中...');
   try {
     const data = await api('/api/policies');
+    if (!latest()) return;
     state.policies = data.policies || [];
     renderPolicies();
     loadStatus();
     setRefreshStamp('policies-refresh-stamp', 'done', '已刷新');
   } catch (err) {
+    if (!latest()) return;
     setRefreshStamp('policies-refresh-stamp', 'idle', '');
     toast(`加载策略失败: ${err.message}`, 'error');
   }
@@ -1046,9 +1074,13 @@ function renderPolicies() {
     return;
   }
 
+  const visible = new Map(list.map((p) => [p.id, p]));
   tbody.innerHTML = list
     .map((p) => {
-      const portBadges = p.ports
+      const mergeButton = p.mergeSources?.every(({ id }) => visible.has(id))
+        ? `<button class="link-btn btn-policy-merge" data-id="${escHtml(p.id)}"
+            title="预览并合并同一设备、同一时间的同名策略">合并 ${p.mergeSources.length} 条策略</button>` : '';
+      const portBadges = p.portRates ? `<span class="muted">${p.ports.length} 个端口</span>` : p.ports
         .map((pid) => `<span class="pill pill-port">端口${escHtml(pid)}</span>`)
         .join('');
       const lastStatusHtml = p.lastRunAt
@@ -1058,36 +1090,32 @@ function renderPolicies() {
 
       const liveDeviceName = deviceNameMap.get(p.deviceIndex) || p.deviceName;
       return `
-        <tr>
-          <td>
+        <tr class="policy-row">
+          <td class="policy-time">
             <div class="time-badge">${escHtml(p.triggerTime)}</div>
             <div class="days-sub">${escHtml(formatDays(p.daysOfWeek))}</div>
           </td>
-          <td>
+          <td class="policy-name">
             <div style="font-weight:600;">${escHtml(p.name)}</div>
             ${p.note ? `<div class="muted">${escHtml(p.note)}</div>` : ''}
+            ${mergeButton}
           </td>
-          <td>
+          <td class="policy-device">
             <div style="font-weight:500;">${escHtml(liveDeviceName)}</div>
             <div class="port-tags">${portBadges}</div>
           </td>
-          <td>
-            <div class="rate-pair">
-              <div class="rate-line"><span class="rate-dir">入口</span>${renderRatePill(p.ingress)}</div>
-              <div class="rate-line"><span class="rate-dir">出口</span>${renderRatePill(p.egress)}</div>
-            </div>
-          </td>
-          <td>
+          <td class="policy-rates">${renderPolicyRates(p)}</td>
+          <td class="policy-next">
             ${lastStatusHtml}
             ${nextHtml}
           </td>
-          <td>
+          <td class="policy-status">
             <label class="switch" title="${p.enabled ? '点击停用' : '点击启用'}">
               <input type="checkbox" class="policy-toggle" data-id="${escHtml(p.id)}" ${p.enabled ? 'checked' : ''} />
               <span class="slider"></span>
             </label>
           </td>
-          <td>
+          <td class="policy-actions">
             <div class="row-actions">
               <button class="btn btn-secondary btn-xs btn-policy-run" data-id="${escHtml(p.id)}">立即执行</button>
               <button class="btn btn-ghost btn-xs btn-policy-clone" data-id="${escHtml(p.id)}" title="复制一条策略方便配置第二时间点">复制</button>
@@ -1105,7 +1133,7 @@ function renderPolicies() {
       try {
         await api(`/api/policies/${encodeURIComponent(el.dataset.id)}/toggle`, {
           method: 'PATCH',
-          body: { enabled: el.checked },
+          body: { enabled: el.checked, revision: visible.get(el.dataset.id).revision ?? 0 },
         });
         toast(el.checked ? '策略已启用' : '策略已暂停', 'success');
         loadPolicies();
@@ -1118,13 +1146,15 @@ function renderPolicies() {
 
   tbody.querySelectorAll('.btn-policy-run').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const p = state.policies.find((x) => x.id === btn.dataset.id);
+      const p = visible.get(btn.dataset.id);
       if (!p) return;
-      if (!confirm(`确定立即对设备【${p.deviceName}】的端口 ${p.ports.join(', ')} 执行策略“${p.name}”吗？`)) return;
+      if (!confirm(`确定立即对设备【${p.deviceName}】执行策略“${p.name}”吗？\n\n${describePortRates(p)}`)) return;
       btn.disabled = true;
       btn.textContent = '执行中...';
       try {
-        await api(`/api/policies/${encodeURIComponent(p.id)}/run`, { method: 'POST' });
+        await api(`/api/policies/${encodeURIComponent(p.id)}/run`, {
+          method: 'POST', body: { revision: p.revision ?? 0 },
+        });
         toast(`策略“${p.name}”已成功下发到交换机`, 'success');
         loadPolicies();
       } catch (err) {
@@ -1137,10 +1167,32 @@ function renderPolicies() {
     });
   });
 
+  tbody.querySelectorAll('.btn-policy-merge').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const policy = visible.get(btn.dataset.id);
+      const sources = policy.mergeSources;
+      const preview = sources.map(({ id }) => describePortRates(visible.get(id))).join('\n');
+      const when = `${formatDays(policy.daysOfWeek)} ${policy.triggerTime}`;
+      if (!confirm(`将【${policy.deviceName}】的 ${sources.length} 条“${policy.name}”策略合并为 1 条？\n${when}\n\n${preview}\n\n合并后只保留一条策略，历史执行日志仍可查看。`)) return;
+      btn.disabled = true;
+      try {
+        await api(`/api/policies/${encodeURIComponent(policy.id)}/merge`, { method: 'POST', body: { sources } });
+        toast(`已合并为一条策略，可在“编辑”中按端口调整限速`, 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        await loadPolicies();
+        btn.disabled = false;
+      }
+    });
+  });
+
   tbody.querySelectorAll('.btn-policy-clone').forEach((btn) => {
     btn.addEventListener('click', async () => {
       try {
-        const data = await api(`/api/policies/${encodeURIComponent(btn.dataset.id)}/clone`, { method: 'POST' });
+        const data = await api(`/api/policies/${encodeURIComponent(btn.dataset.id)}/clone`, {
+          method: 'POST', body: { revision: visible.get(btn.dataset.id).revision ?? 0 },
+        });
         toast('已复制策略，请修改时间或限速值', 'success');
         await loadPolicies();
         openPolicyModal(data.policy);
@@ -1152,17 +1204,19 @@ function renderPolicies() {
 
   tbody.querySelectorAll('.btn-policy-edit').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const p = state.policies.find((x) => x.id === btn.dataset.id);
+      const p = visible.get(btn.dataset.id);
       if (p) openPolicyModal(p);
     });
   });
 
   tbody.querySelectorAll('.btn-policy-del').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const p = state.policies.find((x) => x.id === btn.dataset.id);
+      const p = visible.get(btn.dataset.id);
       if (!p || !confirm(`确定删除策略“${p.name}”吗？`)) return;
       try {
-        await api(`/api/policies/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
+        await api(`/api/policies/${encodeURIComponent(p.id)}`, {
+          method: 'DELETE', body: { revision: p.revision ?? 0 },
+        });
         toast('策略已删除', 'success');
         loadPolicies();
       } catch (err) {
@@ -1172,61 +1226,9 @@ function renderPolicies() {
   });
 }
 
-// ---------- Segmented Rate Controls ----------
-function setRateControl(prefix, cfg) {
-  const mode = cfg?.mode || 'keep';
-  const seg = document.querySelector(`.segmented[data-rate-target="${prefix}"]`);
-  seg.querySelectorAll('.seg-btn').forEach((b) => {
-    b.classList.toggle('active', b.dataset.mode === mode);
-  });
-  const wrap = document.getElementById(`${prefix}-wrap`);
-  const input = document.getElementById(`${prefix}-val`);
-  const presets = document.querySelector(`.quick-chips-row[data-preset-for="${prefix}"]`);
-
-  const showInput = mode === 'limit';
-  input.disabled = !showInput;
-  input.required = showInput;
-  wrap.classList.toggle('hidden', !showInput);
-  if (presets) presets.classList.toggle('hidden', !showInput);
-  if (showInput && cfg?.mbps !== undefined && cfg?.mbps !== null) {
-    input.value = cfg.mbps;
-  }
-}
-
-function getRateControl(prefix) {
-  const seg = document.querySelector(`.segmented[data-rate-target="${prefix}"]`);
-  const active = seg.querySelector('.seg-btn.active');
-  const mode = active ? active.dataset.mode : 'keep';
-  return normalizeRateConfig({ mode, mbps: document.getElementById(`${prefix}-val`).value });
-}
-
-function bindSegmentedControls() {
-  document.querySelectorAll('.segmented').forEach((seg) => {
-    const target = seg.dataset.rateTarget;
-    seg.querySelectorAll('.seg-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const inputVal = document.getElementById(`${target}-val`).value || '100';
-        setRateControl(target, { mode: btn.dataset.mode, mbps: inputVal });
-      });
-    });
-  });
-
-  document.querySelectorAll('.quick-chips-row[data-preset-for]').forEach((row) => {
-    const target = row.dataset.presetFor;
-    for (const mbps of RATE_PRESETS) {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'chip';
-      chip.dataset.mbps = String(mbps);
-      chip.textContent = String(mbps);
-      chip.title = `${mbps} Mbps`;
-      chip.addEventListener('click', () => setRateControl(target, { mode: 'limit', mbps }));
-      row.append(chip);
-    }
-  });
-}
-
 // ---------- Policy Modal ----------
+const policyRates = createPolicyRateEditor();
+
 function policyPortIds(devId) {
   const cached = state.devicePortsMap.get(devId);
   if (cached?.length) return cached.map((p) => String(p.id));
@@ -1240,45 +1242,48 @@ function renderModalPortGrid() {
   const devId = document.getElementById('pm-device').value;
   const cachedPorts = state.devicePortsMap.get(devId) || [];
   const ids = policyPortIds(devId);
-  const portCount = ids.length;
-  const portById = new Map(cachedPorts.map((p) => [p.id, p]));
-
+  const portById = new Map(cachedPorts.map((p) => [String(p.id), p]));
   const grid = document.getElementById('pm-port-grid');
-  const cols = Math.max(1, Math.ceil(portCount / 2));
-  grid.style.gridTemplateColumns = `repeat(${cols}, minmax(42px, 1fr))`;
-
-  const physicalNums = orderPortsPhysical(ids);
-
-  const items = [];
-  for (const i of physicalNums) {
-    const pid = String(i);
+  const pairs = new Map();
+  for (const pid of ids) {
+    const pair = Math.ceil(Number(pid) / 2);
+    if (!pairs.has(pair)) pairs.set(pair, []);
     const info = portById.get(pid);
     const selected = state.modalSelectedPorts.has(pid) ? 'selected' : '';
     const up = info?.status === 'on' ? 'up' : '';
     const tip = info
       ? `端口 ${pid}${info.comment ? ' (' + info.comment + ')' : ''} | 当前入口: ${info.ingressMbps > 0 ? info.ingressMbps + ' Mbps' : '不限速'} | 出口: ${info.egressMbps > 0 ? info.egressMbps + ' Mbps' : '不限速'}`
       : `端口 ${pid}`;
-    items.push(`
-      <button type="button" class="port-pick-btn ${selected} ${up}" data-port="${pid}" title="${escHtml(tip)}">
-        <span>${pid}</span>
+    pairs.get(pair).push(`
+      <button type="button" class="port-pick-btn ${selected} ${up}" data-port="${escHtml(pid)}"
+        aria-pressed="${Boolean(selected)}" aria-label="端口 ${escHtml(pid)}" title="${escHtml(tip)}">
+        <span>${escHtml(pid)}</span>
         <span class="port-pick-dot"></span>
       </button>
     `);
   }
-  grid.innerHTML = items.join('');
+  grid.style.setProperty('--port-pairs', Math.max(1, pairs.size));
+  grid.innerHTML = [...pairs.values()].map((buttons) =>
+    `<div class="port-pick-pair">${buttons.join('')}</div>`
+  ).join('');
 
-  grid.querySelectorAll('.port-pick-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const pid = btn.dataset.port;
-      if (state.modalSelectedPorts.has(pid)) state.modalSelectedPorts.delete(pid);
-      else state.modalSelectedPorts.add(pid);
-      renderModalPortGrid();
-    });
-  });
+  grid.onclick = (event) => {
+    const btn = event.target.closest('.port-pick-btn');
+    if (!btn) return;
+    const pid = btn.dataset.port;
+    if (state.modalSelectedPorts.has(pid)) state.modalSelectedPorts.delete(pid);
+    else state.modalSelectedPorts.add(pid);
+    btn.classList.toggle('selected', state.modalSelectedPorts.has(pid));
+    btn.setAttribute('aria-pressed', String(state.modalSelectedPorts.has(pid)));
+    updateSelection();
+  };
 
-  const sorted = [...state.modalSelectedPorts].sort((a, b) => Number(a) - Number(b));
-  document.getElementById('pm-ports-summary').textContent =
-    sorted.length > 0 ? `已选: 端口 ${sorted.join(', ')}` : '未选择';
+  function updateSelection() {
+    const sorted = [...state.modalSelectedPorts].sort((a, b) => Number(a) - Number(b));
+    document.getElementById('pm-ports-summary').textContent = sorted.length ? `已选 ${sorted.length} 个` : '未选择';
+    policyRates.setPorts(sorted, portById);
+  }
+  updateSelection();
 }
 
 async function openPolicyModal(policy = null, prefill = null) {
@@ -1290,6 +1295,7 @@ async function openPolicyModal(policy = null, prefill = null) {
   const modal = document.getElementById('policy-modal');
   document.getElementById('policy-modal-title').textContent = policy ? '编辑定时限速策略' : '新建定时限速策略';
   document.getElementById('pm-id').value = policy?.id || '';
+  state.modalRevision = policy?.revision ?? 0;
   document.getElementById('pm-name').value = policy?.name || '';
   document.getElementById('pm-time').value = policy?.triggerTime || '19:00';
   document.getElementById('pm-note').value = policy?.note || '';
@@ -1304,12 +1310,11 @@ async function openPolicyModal(policy = null, prefill = null) {
   });
 
   state.modalSelectedPorts = new Set((policy?.ports || prefill?.ports || ['1']).map(String));
+  policyRates.reset(policy);
   renderModalPortGrid();
-
-  setRateControl('pm-ingress', policy?.ingress || { mode: 'limit', mbps: 600 });
-  setRateControl('pm-egress', policy?.egress || { mode: 'keep', mbps: 0 });
-
   modal.classList.remove('hidden');
+  modal.querySelector('.modal-body').scrollTop = 0;
+  document.getElementById('pm-name').focus();
 }
 
 function closePolicyModal() {
@@ -1327,11 +1332,11 @@ async function handlePolicySubmit(e) {
   }
 
   const actualPorts = state.devicePortsMap.get(deviceIndex);
-  if (actualPorts?.length && [...state.modalSelectedPorts].some((id) => !actualPorts.some((p) => p.id === id))) {
+  const portInfo = new Map((actualPorts ?? []).map((p) => [String(p.id), p]));
+  if (portInfo.size && [...state.modalSelectedPorts].some((id) => !portInfo.has(id))) {
     return toast('所选端口不属于当前设备，请重新选择', 'error');
   }
-  const ports = [...state.modalSelectedPorts].sort((a, b) => Number(a) - Number(b));
-  if (ports.length === 0) {
+  if (!state.modalSelectedPorts.size) {
     toast('请至少选择一个目标端口', 'error');
     return;
   }
@@ -1343,30 +1348,23 @@ async function handlePolicySubmit(e) {
     return;
   }
 
-  let ingress, egress;
+  let rates;
   try {
-    ingress = getRateControl('pm-ingress');
-    egress = getRateControl('pm-egress');
+    rates = policyRates.read(portInfo);
   } catch (err) {
     toast(err.message, 'error');
     return;
   }
 
-  if (ingress.mode === 'keep' && egress.mode === 'keep') {
-    toast('入口限速和出口限速不能同时为“保持不变”', 'error');
-    return;
-  }
-
   const payload = {
+    ...(id ? { revision: state.modalRevision } : {}),
     name: document.getElementById('pm-name').value.trim(),
     triggerTime: document.getElementById('pm-time').value,
     daysOfWeek,
     projectId: dev.projectId,
     deviceIndex: dev.deviceIndex,
     deviceName: dev.deviceName,
-    ports,
-    ingress,
-    egress,
+    ...rates,
     note: document.getElementById('pm-note').value.trim(),
     enabled: document.getElementById('pm-enabled').checked,
   };

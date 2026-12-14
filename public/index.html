@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TP-LINK 交换机统一控制台（商云 + 本地直连）</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M6 12h20v9H6z' fill='white'/%3E%3Cpath stroke='%232563eb' stroke-width='3' d='M10 15v4m6-4v4m6-4v4'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/styles.css?v=15" />
+  <link rel="stylesheet" href="/styles.css?v=16" />
 </head>
 <body>
   <!-- Website Access Password Gate (Password-Only, No Username) -->
@@ -203,7 +203,7 @@
         <header class="page-header">
           <div>
             <h1>每日定时限速策略</h1>
-            <p class="subtitle">按每日指定时间点自动下发端口限速；如需恢复不限速或切换档位，新增或复制第二条策略即可。</p>
+            <p class="subtitle">同一时间可为多个端口分别限速。需要在其他时间恢复不限速时，可复制策略并调整时间。</p>
           </div>
           <div class="header-actions">
             <button class="btn btn-secondary" id="btn-sync-devices-top">同步云端设备</button>
@@ -710,115 +710,135 @@
   </div>
 
   <!-- MODAL: Create / Edit Policy -->
-  <div class="modal-backdrop hidden" id="policy-modal">
+  <div class="modal-backdrop hidden" id="policy-modal" role="dialog" aria-modal="true" aria-labelledby="policy-modal-title">
     <div class="modal modal-lg">
       <div class="modal-header">
         <h2 id="policy-modal-title">新建定时限速策略</h2>
         <button class="icon-btn" id="policy-modal-close" aria-label="关闭">&times;</button>
       </div>
-      <form id="policy-form" class="modal-body">
-        <input type="hidden" id="pm-id" />
+      <form id="policy-form" class="policy-form">
+        <div class="modal-body">
+          <input type="hidden" id="pm-id" />
 
-        <div class="form-row">
-          <div class="form-group flex-2">
-            <label for="pm-name">策略名称</label>
-            <input type="text" id="pm-name" class="input" required placeholder="例如：晚高峰端口1限速600 Mbps 或 凌晨恢复不限速" />
-          </div>
-          <div class="form-group flex-1">
-            <label for="pm-time">每日触发时间（24小时制）</label>
-            <input type="time" id="pm-time" class="input" required value="19:00" />
-          </div>
-        </div>
-
-        <div class="quick-chips-row">
-          <span class="chip-label">快捷时间：</span>
-          <button type="button" class="chip" data-time="00:00">00:00</button>
-          <button type="button" class="chip" data-time="07:00">07:00</button>
-          <button type="button" class="chip" data-time="08:00">08:00</button>
-          <button type="button" class="chip" data-time="12:00">12:00</button>
-          <button type="button" class="chip" data-time="18:00">18:00</button>
-          <button type="button" class="chip" data-time="19:00">19:00</button>
-          <button type="button" class="chip" data-time="22:00">22:00</button>
-          <button type="button" class="chip" data-time="23:00">23:00</button>
-        </div>
-
-        <div class="form-group">
-          <div class="label-row">
-            <label>生效周期</label>
-            <div class="mini-actions">
-              <button type="button" class="link-btn" data-days-preset="all">每天</button>
-              <button type="button" class="link-btn" data-days-preset="weekday">工作日</button>
-              <button type="button" class="link-btn" data-days-preset="weekend">周末</button>
+          <div class="form-row">
+            <div class="form-group flex-2">
+              <label for="pm-name">策略名称</label>
+              <input type="text" id="pm-name" class="input" required placeholder="例如：白天限速" />
+            </div>
+            <div class="form-group flex-1">
+              <label for="pm-time">每日触发时间（24小时制）</label>
+              <input type="time" id="pm-time" class="input" required value="19:00" />
             </div>
           </div>
-          <div class="days-picker" id="pm-days">
-            <label class="day-pill"><input type="checkbox" value="1" checked /><span>周一</span></label>
-            <label class="day-pill"><input type="checkbox" value="2" checked /><span>周二</span></label>
-            <label class="day-pill"><input type="checkbox" value="3" checked /><span>周三</span></label>
-            <label class="day-pill"><input type="checkbox" value="4" checked /><span>周四</span></label>
-            <label class="day-pill"><input type="checkbox" value="5" checked /><span>周五</span></label>
-            <label class="day-pill"><input type="checkbox" value="6" checked /><span>周六</span></label>
-            <label class="day-pill"><input type="checkbox" value="0" checked /><span>周日</span></label>
-          </div>
-        </div>
 
-        <div class="form-group">
-          <div class="label-row">
-            <label for="pm-device">目标交换机设备</label>
-            <button type="button" class="link-btn" id="pm-refresh-devices">从云端刷新设备</button>
-          </div>
-          <select id="pm-device" class="input" required>
-            <option value="">请选择设备...</option>
-          </select>
-        </div>
-
-        <div class="form-group">
-          <div class="label-row">
-            <label>目标端口（可多选）<span class="muted" id="pm-ports-summary"></span></label>
-            <div class="mini-actions">
-              <button type="button" class="link-btn" id="pm-load-device-ports">加载实时端口状态</button>
-              <button type="button" class="link-btn" id="pm-select-all-ports">全选</button>
-              <button type="button" class="link-btn" id="pm-clear-ports">清空</button>
-            </div>
-          </div>
-          <div class="port-picker-grid" id="pm-port-grid"></div>
-        </div>
-
-        <div class="rate-section-grid">
-          <!-- Ingress -->
-          <div class="rate-box">
-            <div class="rate-box-title">入口限速（Ingress）</div>
-            <div class="segmented" data-rate-target="pm-ingress">
-              <button type="button" class="seg-btn active" data-mode="limit">指定限速</button>
-              <button type="button" class="seg-btn" data-mode="unlimited">不限速 (0)</button>
-              <button type="button" class="seg-btn" data-mode="keep">保持不变</button>
-            </div>
-            <div class="rate-input-wrap" id="pm-ingress-wrap">
-              <input type="number" id="pm-ingress-val" class="input" min="0" max="10000" step="any" placeholder="例如 600" value="100" />
-              <span class="unit-tag">Mbps</span>
-            </div>
-            <div class="quick-chips-row compact" data-preset-for="pm-ingress"></div>
+          <div class="quick-chips-row">
+            <span class="chip-label">快捷时间：</span>
+            <button type="button" class="chip" data-time="00:00">00:00</button>
+            <button type="button" class="chip" data-time="07:00">07:00</button>
+            <button type="button" class="chip" data-time="08:00">08:00</button>
+            <button type="button" class="chip" data-time="12:00">12:00</button>
+            <button type="button" class="chip" data-time="18:00">18:00</button>
+            <button type="button" class="chip" data-time="19:00">19:00</button>
+            <button type="button" class="chip" data-time="22:00">22:00</button>
+            <button type="button" class="chip" data-time="23:00">23:00</button>
           </div>
 
-          <!-- Egress -->
-          <div class="rate-box">
-            <div class="rate-box-title">出口限速（Egress）</div>
-            <div class="segmented" data-rate-target="pm-egress">
-              <button type="button" class="seg-btn" data-mode="limit">指定限速</button>
-              <button type="button" class="seg-btn" data-mode="unlimited">不限速 (0)</button>
-              <button type="button" class="seg-btn active" data-mode="keep">保持不变</button>
+          <div class="form-group">
+            <div class="label-row">
+              <label>生效周期</label>
+              <div class="mini-actions">
+                <button type="button" class="link-btn" data-days-preset="all">每天</button>
+                <button type="button" class="link-btn" data-days-preset="weekday">工作日</button>
+                <button type="button" class="link-btn" data-days-preset="weekend">周末</button>
+              </div>
             </div>
-            <div class="rate-input-wrap hidden" id="pm-egress-wrap">
-              <input type="number" id="pm-egress-val" class="input" min="0" max="10000" step="any" placeholder="例如 100" value="100" />
-              <span class="unit-tag">Mbps</span>
+            <div class="days-picker" id="pm-days">
+              <label class="day-pill"><input type="checkbox" value="1" checked /><span>周一</span></label>
+              <label class="day-pill"><input type="checkbox" value="2" checked /><span>周二</span></label>
+              <label class="day-pill"><input type="checkbox" value="3" checked /><span>周三</span></label>
+              <label class="day-pill"><input type="checkbox" value="4" checked /><span>周四</span></label>
+              <label class="day-pill"><input type="checkbox" value="5" checked /><span>周五</span></label>
+              <label class="day-pill"><input type="checkbox" value="6" checked /><span>周六</span></label>
+              <label class="day-pill"><input type="checkbox" value="0" checked /><span>周日</span></label>
             </div>
-            <div class="quick-chips-row compact hidden" id="pm-egress-presets" data-preset-for="pm-egress"></div>
           </div>
-        </div>
 
-        <div class="form-group">
-          <label for="pm-note">备注（可选）</label>
-          <input type="text" id="pm-note" class="input" placeholder="例如：晚间限制客厅上行带宽" />
+          <div class="form-group">
+            <div class="label-row">
+              <label for="pm-device">目标交换机设备</label>
+              <button type="button" class="link-btn" id="pm-refresh-devices">从云端刷新设备</button>
+            </div>
+            <select id="pm-device" class="input" required>
+              <option value="">请选择设备...</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <div class="label-row">
+              <label>目标端口（可多选）<span class="muted" id="pm-ports-summary"></span></label>
+              <div class="mini-actions">
+                <button type="button" class="link-btn" id="pm-load-device-ports">加载实时端口状态</button>
+                <button type="button" class="link-btn" id="pm-select-all-ports">全选</button>
+                <button type="button" class="link-btn" id="pm-clear-ports">清空</button>
+              </div>
+            </div>
+            <div class="port-picker-grid" id="pm-port-grid"></div>
+          </div>
+
+          <div class="rate-mode-bar">
+            <div class="rate-mode-switch" role="group" aria-label="限速方式">
+              <button type="button" data-rate-mode="uniform" aria-pressed="true" aria-controls="pm-uniform">统一设置</button>
+              <button type="button" data-rate-mode="individual" aria-pressed="false" aria-controls="pm-individual">按端口设置</button>
+            </div>
+            <button type="button" class="link-btn hidden" id="pm-fill-rates">首行应用到全部</button>
+          </div>
+          <fieldset id="pm-uniform" class="rate-section-grid" aria-label="统一设置">
+            <!-- Ingress -->
+            <div class="rate-box">
+              <div class="rate-box-title">入口限速（Ingress）</div>
+              <div class="segmented" data-rate-target="pm-ingress">
+                <button type="button" class="seg-btn active" data-mode="limit">指定限速</button>
+                <button type="button" class="seg-btn" data-mode="unlimited">不限速 (0)</button>
+                <button type="button" class="seg-btn" data-mode="keep">保持不变</button>
+              </div>
+              <div class="rate-input-wrap" id="pm-ingress-wrap">
+                <input type="number" id="pm-ingress-val" class="input" min="0" max="10000" step="any" aria-label="统一入口限速 Mbps" placeholder="例如 600" value="100" />
+                <span class="unit-tag">Mbps</span>
+              </div>
+              <div class="quick-chips-row compact" data-preset-for="pm-ingress"></div>
+            </div>
+
+            <!-- Egress -->
+            <div class="rate-box">
+              <div class="rate-box-title">出口限速（Egress）</div>
+              <div class="segmented" data-rate-target="pm-egress">
+                <button type="button" class="seg-btn" data-mode="limit">指定限速</button>
+                <button type="button" class="seg-btn" data-mode="unlimited">不限速 (0)</button>
+                <button type="button" class="seg-btn active" data-mode="keep">保持不变</button>
+              </div>
+              <div class="rate-input-wrap hidden" id="pm-egress-wrap">
+                <input type="number" id="pm-egress-val" class="input" min="0" max="10000" step="any" aria-label="统一出口限速 Mbps" placeholder="例如 100" value="100" />
+                <span class="unit-tag">Mbps</span>
+              </div>
+              <div class="quick-chips-row compact hidden" id="pm-egress-presets" data-preset-for="pm-egress"></div>
+            </div>
+          </fieldset>
+
+          <fieldset id="pm-individual" class="hidden" disabled aria-label="按端口设置">
+            <div class="port-rates-scroll">
+              <table class="port-rates-table" aria-label="各端口的入口与出口限速">
+                <thead>
+                  <tr><th scope="col">端口</th><th scope="col">入口限速 (Mbps)</th><th scope="col">出口限速 (Mbps)</th></tr>
+                </thead>
+                <tbody id="pm-rate-rows"></tbody>
+              </table>
+            </div>
+          </fieldset>
+
+          <div class="form-group">
+            <label for="pm-note">备注（可选）</label>
+            <input type="text" id="pm-note" class="input" placeholder="例如：晚间限制客厅上行带宽" />
+          </div>
         </div>
 
         <div class="modal-footer">
@@ -1024,6 +1044,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script type="module" src="/app.js?v=15"></script>
+  <script type="module" src="/app.js?v=16"></script>
 </body>
 </html>

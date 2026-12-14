@@ -1,16 +1,6 @@
 import { bitmaskToPortList, formatPortArrToStr, normalizeVlanEntry, applyVlanSnapshot } from '../vlanUtils.js';
-import { normalizePortIds } from '../policy.js';
-import { normalizeRateConfig } from '../../public/rateLimits.js';
+import { buildRatePlan, normalizeDriverRates, submitPortGroups } from './ratePlan.js';
 import { readSlpTable, mbpsToHexKbps } from './slpTables.js';
-
-function targetRate(port, config, direction, previous) {
-  const { mode, mbps } = normalizeRateConfig(config);
-  if (mode === 'keep') return previous;
-  if (mbps > port.maxMbps) {
-    throw new Error(`端口 ${port.id} ${direction}限速 ${mbps} Mbps 超过端口最大速率 ${port.maxMbps} Mbps`);
-  }
-  return mbps;
-}
 
 function portParameters(current, ingress, egress) {
   const para = {
@@ -34,32 +24,21 @@ export class SlpOperations {
     this.readPorts = readPorts;
   }
 
-  async setPortRateLimits({ portIds, ingressConfig, egressConfig }) {
-    const normalizedIds = normalizePortIds(portIds);
-
-    const currentPorts = await this.readPorts();
-    const portMap = new Map(currentPorts.map((p) => [p.id, p]));
+  async setPortRateLimits(request) {
+    const rates = normalizeDriverRates(request);
+    const plan = buildRatePlan(rates, await this.readPorts());
     const changes = [];
     const groups = new Map();
 
-    for (const portId of normalizedIds) {
-      const current = portMap.get(portId);
-      if (!current) throw new Error(`设备上不存在端口 ${portId}`);
-
-      const nextIngress = targetRate(current, ingressConfig, '入口', current.ingressMbps);
-      const nextEgress = targetRate(current, egressConfig, '出口', current.egressMbps);
-      const para = portParameters(current, nextIngress, nextEgress);
+    for (const { current, change } of plan) {
+      const para = portParameters(current, change.targetIngressMbps, change.targetEgressMbps);
 
       const key = JSON.stringify(para);
       if (!groups.has(key)) groups.set(key, { para, portIds: [] });
-      groups.get(key).portIds.push(portId);
+      groups.get(key).portIds.push(change.portId);
 
       changes.push({
-        portId,
-        previousIngressMbps: current.ingressMbps,
-        previousEgressMbps: current.egressMbps,
-        targetIngressMbps: nextIngress,
-        targetEgressMbps: nextEgress,
+        ...change,
         ingressHex: para.ingress_bandwidth,
         egressHex: para.egress_bandwidth,
       });
@@ -69,16 +48,14 @@ export class SlpOperations {
     return { appliedCount: changes.length, changes, responses };
   }
 
-  async writePortGroups(groups) {
-    const responses = [];
-    for (const { para, portIds } of groups.values()) {
+  writePortGroups(groups) {
+    return submitPortGroups(groups, async ({ para, portIds }) => {
       const ports = formatPortArrToStr(portIds);
       const response = await this.send({
         method: 'set', port: { table: 'pl', filter: [{ id: ports }], para },
       });
-      responses.push({ ports, para, response });
-    }
-    return responses;
+      return { ports, para, response };
+    });
   }
 
   // ---------- 802.1Q VLAN & PVID Support (SLP) ----------

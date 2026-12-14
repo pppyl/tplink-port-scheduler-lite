@@ -1,5 +1,5 @@
 import { sendJson, readJsonBody } from '../http.js';
-import { isLocalDeviceIndex, normalizeRateRequest } from '../policy.js';
+import { isLocalDeviceIndex } from '../policy.js';
 
 export async function devices({ req, res, method, pathname, searchParams }, {
   store, client, deviceService, inspectLegacyLocalStore,
@@ -134,14 +134,11 @@ export async function devices({ req, res, method, pathname, searchParams }, {
     const meta = deviceService.resolveDeviceMeta(deviceIndex, body.projectId || '');
     const deviceName = String(body.deviceName || meta.deviceName || deviceIndex).trim();
 
-    const { ports, ingress, egress } = normalizeRateRequest(body);
     const outcome = await deviceService.executeManualApply({
+      ...body,
       projectId: meta.projectId,
       deviceIndex,
       deviceName,
-      ports,
-      ingress,
-      egress,
     });
     return sendJson(res, 200, outcome);
   }

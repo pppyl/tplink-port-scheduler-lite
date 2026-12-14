@@ -56,21 +56,18 @@ export class DeviceService {
   }
 
   async applyRateLimits(meta, request) {
-    const { ports, ingress, egress } = normalizeRateRequest(request);
+    const { ports, ingress, egress, portRates } = normalizeRateRequest(request);
+    const command = portRates
+      ? { portIds: ports, portRates }
+      : { portIds: ports, ingressConfig: ingress, egressConfig: egress };
     if (meta.source === 'local') {
       const driver = await this.localManager.getClient(meta.localId);
-      return driver.setPortRateLimits({
-        portIds: ports,
-        ingressConfig: ingress,
-        egressConfig: egress,
-      });
+      return driver.setPortRateLimits(command);
     }
     return this.client.setPortRateLimits({
       projectId: meta.projectId,
       devId: meta.deviceIndex,
-      portIds: ports,
-      ingressConfig: ingress,
-      egressConfig: egress,
+      ...command,
     });
   }
 
@@ -111,10 +108,11 @@ export class DeviceService {
   }
 
   executeManualApply(request) {
-    const { deviceIndex, projectId, deviceName, ports, ingress, egress } = request;
+    const { deviceIndex, projectId, deviceName } = request;
+    const rates = normalizeRateRequest(request);
     return this.runMutation(deviceIndex, projectId, {
-      triggerType: 'manual_port', policyName: '手动立即限速', deviceName, ports, ingress, egress,
-    }, async (meta) => ({ result: await this.applyRateLimits(meta, request) }));
+      triggerType: 'manual_port', policyName: '手动立即限速', deviceName, ...rates,
+    }, async (meta) => ({ result: await this.applyRateLimits(meta, rates) }));
   }
 
   executeVlanMutation({ deviceIndex, projectId, actionTitle, detailSummary, mutateFn }) {

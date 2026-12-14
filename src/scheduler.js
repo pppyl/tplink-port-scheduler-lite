@@ -1,4 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { describePortRates, formatRateSummary } from '../public/policyRates.js';
+
+export { formatRateSummary };
 
 function pad2(n) {
   return String(n).padStart(2, '0');
@@ -49,12 +52,6 @@ export function computeNextRun(policy, now = new Date()) {
     return candidate.toISOString();
   }
   return null;
-}
-
-export function formatRateSummary(rateCfg) {
-  if (!rateCfg || rateCfg.mode === 'keep') return '保持不变';
-  if (rateCfg.mode === 'unlimited' || Number(rateCfg.mbps) === 0) return '不限速';
-  return `${rateCfg.mbps} Mbps`;
 }
 
 export class PortScheduler {
@@ -146,12 +143,13 @@ export class PortScheduler {
     // A failed disk write must never cause the device command to be sent again.
     const status = error ? 'failed' : 'success';
     const summary = error ? '失败: ' + error :
-      `成功应用 ${result.appliedCount} 个端口（入口: ${formatRateSummary(policy.ingress)} / 出口: ${formatRateSummary(policy.egress)}）`;
+      `成功应用 ${result.appliedCount} 个端口（${describePortRates(policy, '；')}）`;
     const log = this.store.recordPolicyRun(currentPolicy() ? policy.id : null, {
       lastRunAt: new Date().toISOString(), lastRunStatus: status, lastRunSummary: summary,
     }, {
       triggerType, policyId: policy.id, policyName: policy.name, deviceIndex: policy.deviceIndex,
-      deviceName: policy.deviceName, ports: policy.ports, ingress: policy.ingress, egress: policy.egress,
+      deviceName: policy.deviceName, ports: policy.ports,
+      ...(policy.portRates ? { portRates: policy.portRates } : { ingress: policy.ingress, egress: policy.egress }),
       status, attempts, durationMs: Date.now() - start, changes: result?.changes ?? [], error,
     });
     return error ? { ok: false, log, error } : { ok: true, log, result };

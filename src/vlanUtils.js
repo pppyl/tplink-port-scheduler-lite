@@ -3,30 +3,9 @@
  * Used uniformly across TP-LINK Cloud SLP, Local SLP, and Local Easy Smart drivers.
  */
 
-export function formatPortArrToStr(portIds) {
-  const nums = [
-    ...new Set(
-      (portIds || [])
-        .map((p) => Number(p))
-        .filter((n) => Number.isInteger(n) && n > 0)
-    ),
-  ].sort((a, b) => a - b);
-  if (nums.length === 0) return '';
-  const ranges = [];
-  let start = nums[0];
-  let prev = nums[0];
-  for (let i = 1; i < nums.length; i++) {
-    if (nums[i] === prev + 1) {
-      prev = nums[i];
-    } else {
-      ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
-      start = nums[i];
-      prev = nums[i];
-    }
-  }
-  ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
-  return ranges.join(',');
-}
+import { formatPortArrToStr } from '../public/ports.js';
+
+export { formatPortArrToStr };
 
 export function parsePortRangeStr(str, maxPort = 64) {
   if (!str) return [];

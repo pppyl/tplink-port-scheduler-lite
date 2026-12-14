@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Store } from '../src/store.js';
 import { DeviceService } from '../src/deviceService.js';
 import { PortScheduler, computeNextRun, getLocalMinuteInfo } from '../src/scheduler.js';
+import { findMergeGroups } from '../src/policy.js';
 
 const date = new Date(2026, 11, 14, 17, 30, 15);
 const input = {
@@ -157,4 +158,37 @@ test('independent switch queues run concurrently and recover from failure', asyn
   await devices.drain();
   assert.deepEqual(events, [1, 2, 3]);
   assert.equal(devices.queues.size, 0);
+});
+
+test('merge proposals respect timing, identity, notes, enabled state and overlapping rules', () => {
+  const a = { ...input, id: 'a', enabled: true, daysOfWeek: [1, 2] };
+  const b = { ...a, id: 'b', ports: ['2'], daysOfWeek: [2, 1] };
+  assert.deepEqual(findMergeGroups([a, b]).get('a'), [a, b]);
+  for (const change of [{ name: 'different' }, { enabled: false }, { projectId: 'other' },
+    { deviceIndex: 'cloud-2' }, { note: 'keep separate' }, { triggerTime: '08:00' },
+    { daysOfWeek: [1] }, { ports: ['01'] }]) {
+    assert.equal(findMergeGroups([a, { ...b, ...change }]).size, 0);
+  }
+  const other = { ...b, id: 'c', name: 'other', daysOfWeek: [2, 3] };
+  assert.equal(findMergeGroups([a, other, b]).size, 0);
+  assert.equal(findMergeGroups([a, { ...other, daysOfWeek: [3] }, b]).size, 1);
+});
+
+test('a merged policy already triggered this minute is not repeated on restart', async (t) => {
+  let calls = 0;
+  const { store, policy, devices, scheduler } = setup(t, async () => {
+    calls++;
+    return { appliedCount: 1, changes: [] };
+  });
+  store.createPolicy({ ...input, ports: [2], ingress: { mode: 'limit', mbps: 6 } });
+  scheduler.tick(date);
+  await devices.drain();
+  assert.equal(calls, 2);
+  store.mergePolicies(findMergeGroups(store.listPolicies()).get(policy.id));
+  const reloaded = new Store(store.filePath);
+  new PortScheduler(reloaded, devices).tick(date);
+  await devices.drain();
+  assert.equal(calls, 2);
+  assert.equal(reloaded.logCount, 2);
+  assert.equal(reloaded.getPolicy(policy.id).portRates[2].ingress.mbps, 6);
 });

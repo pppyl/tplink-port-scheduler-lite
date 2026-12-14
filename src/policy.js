@@ -1,4 +1,7 @@
-import { normalizeRateConfig } from '../public/rateLimits.js';
+import { normalizeRateRequest, ratesForPort } from '../public/policyRates.js';
+
+export { normalizePortIds } from '../public/ports.js';
+export { normalizeRateRequest };
 
 export function isLocalDeviceIndex(deviceIndex) {
   return String(deviceIndex || '').startsWith('local:');
@@ -7,28 +10,6 @@ export function isLocalDeviceIndex(deviceIndex) {
 export function extractLocalSwitchId(deviceIndex) {
   const s = String(deviceIndex || '');
   return s.startsWith('local:') ? s.slice(6) : '';
-}
-
-export function normalizePortIds(rawPorts) {
-  if (!Array.isArray(rawPorts) || !rawPorts.length) throw new Error('请至少选择一个目标端口');
-  const ids = rawPorts.map((port) => {
-    if (!['number', 'string'].includes(typeof port) || !/^\d+$/.test(String(port).trim())
-        || !Number.isSafeInteger(Number(port)) || Number(port) < 1) {
-      throw new Error('端口号必须为正整数');
-    }
-    return String(Number(port));
-  });
-  return [...new Set(ids)].sort((a, b) => Number(a) - Number(b));
-}
-
-export function normalizeRateRequest(input, existing) {
-  const ports = normalizePortIds(input.ports === undefined ? existing?.ports : input.ports);
-  const ingress = normalizeRateConfig(input.ingress === undefined ? existing?.ingress : input.ingress);
-  const egress = normalizeRateConfig(input.egress === undefined ? existing?.egress : input.egress);
-  if (ingress.mode === 'keep' && egress.mode === 'keep') {
-    throw new Error('入口限速和出口限速不能同时为“保持不变”');
-  }
-  return { ports, ingress, egress };
 }
 
 export function normalizePolicyInput(input, existing = null) {
@@ -45,7 +26,7 @@ export function normalizePolicyInput(input, existing = null) {
     throw new Error('请选择目标设备');
   }
 
-  const { ports, ingress, egress } = normalizeRateRequest(input, existing);
+  const rates = normalizeRateRequest(input, existing);
 
   const triggerTime = String(input.triggerTime ?? existing?.triggerTime ?? '').trim();
   if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(triggerTime)) {
@@ -69,11 +50,54 @@ export function normalizePolicyInput(input, existing = null) {
     projectId,
     deviceIndex,
     deviceName,
-    ports,
+    ...rates,
     triggerTime,
     daysOfWeek,
-    ingress,
-    egress,
     note: String(input.note ?? existing?.note ?? '').trim(),
   };
+}
+
+// Only combine equivalent schedules. Moving a write ahead of another rule
+// for the same port and minute could change which rate ultimately wins.
+export function findMergeGroups(policies) {
+  const groups = new Map();
+  const owners = new Map();
+  const conflicts = new Set();
+  for (const p of policies) {
+    if (!Array.isArray(p.daysOfWeek) || !p.daysOfWeek.length || !Array.isArray(p.ports) || !p.ports.length) continue;
+    const slot = [p.deviceIndex, p.projectId, p.triggerTime, p.enabled];
+    const days = [...p.daysOfWeek].sort();
+    const key = JSON.stringify([...slot, days, p.name, p.note || '']);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(p);
+    for (const day of days) {
+      for (const id of p.ports) {
+        const target = JSON.stringify([...slot, day, Number(id)]);
+        const owner = owners.get(target);
+        if (owner) {
+          conflicts.add(owner);
+          conflicts.add(key);
+        }
+        owners.set(target, key);
+      }
+    }
+  }
+  const result = new Map();
+  for (const [key, group] of groups) {
+    if (group.length > 1 && !conflicts.has(key)) result.set(group[0].id, group);
+  }
+  return result;
+}
+
+export function combinePortRates(group) {
+  const portRates = {};
+  for (const policy of group) {
+    const rates = normalizeRateRequest(policy);
+    for (const id of rates.ports) {
+      if (portRates[id]) throw new Error(`端口 ${id} 在多条策略中重复`);
+      const { ingress, egress } = ratesForPort(rates, id);
+      portRates[id] = { ingress, egress };
+    }
+  }
+  return { portRates };
 }
