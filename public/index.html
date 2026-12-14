@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TP-LINK 交换机统一控制台（商云 + 本地直连）</title>
-  <link rel="stylesheet" href="/styles.css?v=14" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M6 12h20v9H6z' fill='white'/%3E%3Cpath stroke='%232563eb' stroke-width='3' d='M10 15v4m6-4v4m6-4v4'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css?v=15" />
 </head>
 <body>
   <!-- Website Access Password Gate (Password-Only, No Username) -->
@@ -362,7 +363,7 @@
                   </div>
                   <div class="chart-seg" id="chart-unit-group">
                     <button type="button" class="chart-seg-btn active" data-unit="KBps">KB/s</button>
-                    <button type="button" class="chart-seg-btn" data-unit="Mbps">Mb/s</button>
+                    <button type="button" class="chart-seg-btn" data-unit="Mbps">Mbps</button>
                   </div>
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-reload-chart">刷新曲线</button>
                 </div>
@@ -700,7 +701,7 @@
               <li><strong>单 Web 会话限制：</strong>TP-LINK 商用云默认限制同一账号 Web 端同时仅允许 <code>1</code> 个在线会话。本服务在后台自动维护会话，并在被官方网页挤下线后自动重新登录，不会漏掉定时任务。</li>
               <li><strong>建议（可选）：</strong>若您需要频繁在浏览器中同时打开官方商云后台，建议在商云后台创建一个有设备管理权限的<strong>子账号</strong>专供本定时网站使用。</li>
               <li><strong>读写前保护：</strong>每次下发限速前，系统会自动读取端口当前的开启状态、速率/双工模式等参数并原样保留，仅修改您指定的入口/出口限速值。</li>
-              <li><strong>无结束时间设计：</strong>每条策略只在设定的每日时间点下发一次目标限速。例如设置 <code>19:00 限速 614.4 Mb/s</code>，再复制一条设置 <code>00:00 不限速</code> 即可灵活分段控制。</li>
+              <li><strong>无结束时间设计：</strong>每条策略只在设定的每日时间点下发一次目标限速。例如设置 <code>19:00 限速 600 Mbps</code>，再复制一条设置 <code>00:00 不限速</code> 即可灵活分段控制。</li>
             </ul>
           </div>
         </div>
@@ -721,7 +722,7 @@
         <div class="form-row">
           <div class="form-group flex-2">
             <label for="pm-name">策略名称</label>
-            <input type="text" id="pm-name" class="input" required placeholder="例如：晚高峰端口1限速614.4M 或 凌晨恢复不限速" />
+            <input type="text" id="pm-name" class="input" required placeholder="例如：晚高峰端口1限速600 Mbps 或 凌晨恢复不限速" />
           </div>
           <div class="form-group flex-1">
             <label for="pm-time">每日触发时间（24小时制）</label>
@@ -793,17 +794,10 @@
               <button type="button" class="seg-btn" data-mode="keep">保持不变</button>
             </div>
             <div class="rate-input-wrap" id="pm-ingress-wrap">
-              <input type="number" id="pm-ingress-val" class="input" min="0" max="10000" step="0.001" placeholder="例如 614.4" value="100" />
-              <span class="unit-tag">Mb/s</span>
+              <input type="number" id="pm-ingress-val" class="input" min="0" max="10000" step="any" placeholder="例如 600" value="100" />
+              <span class="unit-tag">Mbps</span>
             </div>
-            <div class="quick-chips-row compact" data-preset-for="pm-ingress">
-              <button type="button" class="chip" data-mbps="51.2">51.2M</button>
-              <button type="button" class="chip" data-mbps="102.4">102.4M</button>
-              <button type="button" class="chip" data-mbps="204.8">204.8M</button>
-              <button type="button" class="chip" data-mbps="409.6">409.6M</button>
-              <button type="button" class="chip" data-mbps="512">512M</button>
-              <button type="button" class="chip" data-mbps="614.4">614.4M</button>
-            </div>
+            <div class="quick-chips-row compact" data-preset-for="pm-ingress"></div>
           </div>
 
           <!-- Egress -->
@@ -815,17 +809,10 @@
               <button type="button" class="seg-btn active" data-mode="keep">保持不变</button>
             </div>
             <div class="rate-input-wrap hidden" id="pm-egress-wrap">
-              <input type="number" id="pm-egress-val" class="input" min="0" max="10000" step="0.001" placeholder="例如 100" value="100" />
-              <span class="unit-tag">Mb/s</span>
+              <input type="number" id="pm-egress-val" class="input" min="0" max="10000" step="any" placeholder="例如 100" value="100" />
+              <span class="unit-tag">Mbps</span>
             </div>
-            <div class="quick-chips-row compact hidden" id="pm-egress-presets" data-preset-for="pm-egress">
-              <button type="button" class="chip" data-mbps="51.2">51.2M</button>
-              <button type="button" class="chip" data-mbps="102.4">102.4M</button>
-              <button type="button" class="chip" data-mbps="204.8">204.8M</button>
-              <button type="button" class="chip" data-mbps="409.6">409.6M</button>
-              <button type="button" class="chip" data-mbps="512">512M</button>
-              <button type="button" class="chip" data-mbps="614.4">614.4M</button>
-            </div>
+            <div class="quick-chips-row compact hidden" id="pm-egress-presets" data-preset-for="pm-egress"></div>
           </div>
         </div>
 
@@ -877,7 +864,7 @@
               </div>
               <div class="chart-seg" id="mm-chart-unit-group">
                 <button type="button" class="chart-seg-btn active" data-unit="KBps">KB/s</button>
-                <button type="button" class="chart-seg-btn" data-unit="Mbps">Mb/s</button>
+                <button type="button" class="chart-seg-btn" data-unit="Mbps">Mbps</button>
               </div>
             </div>
           </div>
@@ -895,17 +882,10 @@
               <button type="button" class="seg-btn" data-mode="keep">保持不变</button>
             </div>
             <div class="rate-input-wrap" id="mm-ingress-wrap">
-              <input type="number" id="mm-ingress-val" class="input" min="0" max="10000" step="0.001" placeholder="例如 614.4" />
-              <span class="unit-tag">Mb/s</span>
+              <input type="number" id="mm-ingress-val" class="input" min="0" max="10000" step="any" placeholder="例如 600" />
+              <span class="unit-tag">Mbps</span>
             </div>
-            <div class="quick-chips-row compact" data-preset-for="mm-ingress">
-              <button type="button" class="chip" data-mbps="51.2">51.2M</button>
-              <button type="button" class="chip" data-mbps="102.4">102.4M</button>
-              <button type="button" class="chip" data-mbps="204.8">204.8M</button>
-              <button type="button" class="chip" data-mbps="409.6">409.6M</button>
-              <button type="button" class="chip" data-mbps="512">512M</button>
-              <button type="button" class="chip" data-mbps="614.4">614.4M</button>
-            </div>
+            <div class="quick-chips-row compact" data-preset-for="mm-ingress"></div>
           </div>
 
           <div class="rate-box">
@@ -916,17 +896,10 @@
               <button type="button" class="seg-btn active" data-mode="keep">保持不变</button>
             </div>
             <div class="rate-input-wrap hidden" id="mm-egress-wrap">
-              <input type="number" id="mm-egress-val" class="input" min="0" max="10000" step="0.001" placeholder="例如 100" />
-              <span class="unit-tag">Mb/s</span>
+              <input type="number" id="mm-egress-val" class="input" min="0" max="10000" step="any" placeholder="例如 100" />
+              <span class="unit-tag">Mbps</span>
             </div>
-            <div class="quick-chips-row compact hidden" id="mm-egress-presets" data-preset-for="mm-egress">
-              <button type="button" class="chip" data-mbps="51.2">51.2M</button>
-              <button type="button" class="chip" data-mbps="102.4">102.4M</button>
-              <button type="button" class="chip" data-mbps="204.8">204.8M</button>
-              <button type="button" class="chip" data-mbps="409.6">409.6M</button>
-              <button type="button" class="chip" data-mbps="512">512M</button>
-              <button type="button" class="chip" data-mbps="614.4">614.4M</button>
-            </div>
+            <div class="quick-chips-row compact hidden" id="mm-egress-presets" data-preset-for="mm-egress"></div>
           </div>
         </div>
 
@@ -1051,6 +1024,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="/app.js?v=14"></script>
+  <script type="module" src="/app.js?v=15"></script>
 </body>
 </html>

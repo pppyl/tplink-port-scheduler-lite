@@ -1,3 +1,15 @@
+import { escHtml, formatThroughput, orderPortsPhysical } from './display.js';
+import { renderSpeedChart, formatChartVal } from './speedChart.js';
+import { KBPS_PER_MBPS, normalizeRateConfig, RATE_PRESETS } from './rateLimits.js';
+
+// Keep slow responses from overwriting a newer view or a completed edit.
+const requests = new Map();
+function beginRequest(key) {
+  const token = Symbol();
+  requests.set(key, token);
+  return () => requests.get(key) === token;
+}
+
 const state = {
   view: 'policies',
   webAuth: null,
@@ -43,6 +55,10 @@ const DAY_LABELS = { 0: '周日', 1: '周一', 2: '周二', 3: '周三', 4: '周
 
 // ---------- API Helper ----------
 async function api(url, options = {}) {
+  if (options.body && (options.body.ingress || options.body.egress) &&
+      state.status?.kbpsPerMbps !== KBPS_PER_MBPS) {
+    throw new Error('服务端尚未启用 1024 换算，请重启服务并刷新页面后再设置限速');
+  }
   const opts = {
     headers: { 'Content-Type': 'application/json' },
     ...options,
@@ -72,14 +88,6 @@ function toast(msg, type = 'info', duration = 3500) {
     el.style.transition = 'opacity 0.25s';
     setTimeout(() => el.remove(), 260);
   }, duration);
-}
-
-function escHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 function formatTimeShort(iso) {
@@ -119,28 +127,7 @@ function renderRatePill(cfg) {
   if (cfg.mode === 'unlimited' || Number(cfg.mbps) === 0) {
     return '<span class="pill pill-unlimited">不限速</span>';
   }
-  return `<span class="pill pill-limit">${escHtml(cfg.mbps)} Mb/s</span>`;
-}
-
-function formatThroughput(kbps) {
-  if (kbps === null || kbps === undefined) return '—';
-  if (kbps === 0) return '0 Kb/s';
-  if (kbps >= 1000) return `${(kbps / 1000).toFixed(2)} Mb/s`;
-  return `${kbps} Kb/s`;
-}
-
-/**
- * Physical switch front-panel layout: odd ports on top row (1,3,5...), even ports on bottom row (2,4,6...).
- */
-function orderPortsPhysical(list) {
-  const odds = [];
-  const evens = [];
-  for (const item of list) {
-    const num = Number(typeof item === 'object' ? (item.portNumber ?? item.id) : item);
-    if (num % 2 === 1) odds.push(item);
-    else evens.push(item);
-  }
-  return [...odds, ...evens];
+  return `<span class="pill pill-limit">${escHtml(cfg.mbps)} Mbps</span>`;
 }
 
 function showWebAuthScreen(mode = 'unlock') {
@@ -387,6 +374,7 @@ function updateLegacyImportButton() {
 
 // ---------- Devices & Ports ----------
 async function loadDevices(forceRefresh = false, { quiet = false } = {}) {
+  const latest = beginRequest('devices');
   const btns = [
     document.getElementById('btn-sync-devices-top'),
     document.getElementById('btn-refresh-devices'),
@@ -399,7 +387,12 @@ async function loadDevices(forceRefresh = false, { quiet = false } = {}) {
   try {
     if (forceRefresh && !quiet) toast('正在连接 TP-LINK 商用云同步设备...', 'info', 2500);
     const data = await api(`/api/devices${forceRefresh ? '?refresh=1' : ''}`);
+    if (!latest()) return;
     state.devices = data.devices || [];
+    const available = new Set(state.devices.map((d) => d.deviceIndex));
+    for (const cache of [state.devicePortsMap, state.deviceVlanMap]) {
+      for (const key of cache.keys()) if (!available.has(key)) cache.delete(key);
+    }
     state.legacyLocalImport = data.legacyLocalImport || state.legacyLocalImport;
     updateLegacyImportButton();
 
@@ -420,20 +413,15 @@ async function loadDevices(forceRefresh = false, { quiet = false } = {}) {
       toast(`云端同步成功，当前共 ${state.devices.length} 台设备（商云 ${cloudCnt} / 本地 ${localCnt}）`, 'success');
     }
 
-    // Keep selection valid or auto-select first device
-    if (state.selectedDeviceIndex && !state.devices.some((d) => d.deviceIndex === state.selectedDeviceIndex)) {
-      state.selectedDeviceIndex = null;
-      document.getElementById('device-detail-panel').classList.add('hidden');
-    }
-    if (state.devices.length > 0 && !state.selectedDeviceIndex) {
-      selectDevice(state.devices[0].deviceIndex, false);
-    }
+    reconcileSelection();
     loadStatus();
   } catch (err) {
-    if (!quiet) toast(`同步设备失败: ${err.message}`, 'error', 5000);
+    if (latest() && !quiet) toast(`同步设备失败: ${err.message}`, 'error', 5000);
   } finally {
-    btns.forEach((b) => (b.disabled = false));
-    if (devRefreshBtn) devRefreshBtn.textContent = '同步云端设备';
+    if (latest()) {
+      btns.forEach((b) => (b.disabled = false));
+      if (devRefreshBtn) devRefreshBtn.textContent = '同步云端设备';
+    }
   }
 }
 
@@ -462,6 +450,22 @@ function populateDeviceSelects() {
   }
 }
 
+function visibleDevices() {
+  return state.devices.filter((d) => state.deviceSourceFilter === 'all' ||
+    (d.source === 'local' ? 'local' : 'cloud') === state.deviceSourceFilter);
+}
+
+function reconcileSelection() {
+  const visible = visibleDevices();
+  if (visible.some((d) => d.deviceIndex === state.selectedDeviceIndex)) return;
+  if (visible.length) {
+    selectDevice(visible[0].deviceIndex, false);
+  } else {
+    state.selectedDeviceIndex = null;
+    document.getElementById('device-detail-panel').classList.add('hidden');
+  }
+}
+
 function renderDeviceCards() {
   const container = document.getElementById('device-cards');
   const cloudCount = state.devices.filter((d) => d.source !== 'local').length;
@@ -483,11 +487,7 @@ function renderDeviceCards() {
     return;
   }
 
-  const visible = state.devices.filter((d) => {
-    if (state.deviceSourceFilter === 'cloud') return d.source !== 'local';
-    if (state.deviceSourceFilter === 'local') return d.source === 'local';
-    return true;
-  });
+  const visible = visibleDevices();
 
   if (visible.length === 0) {
     container.innerHTML = '<div class="empty-box">当前分类下暂无交换机</div>';
@@ -552,11 +552,11 @@ function renderDeviceCards() {
     btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       const sw = state.devices.find((d) => d.source === 'local' && d.id === btn.dataset.localId);
-      if (!sw || !confirm(`确定删除本地交换机【${sw.deviceName}】吗？`)) return;
+      if (!sw || !confirm(`确定删除本地交换机【${sw.deviceName}】吗？关联策略将停用并保留，端口备注将清除。`)) return;
       try {
         await api(`/api/local-switches/${encodeURIComponent(sw.id)}`, { method: 'DELETE' });
         toast(`已删除本地交换机 ${sw.deviceName}`, 'success');
-        await loadDevices(false);
+        await Promise.all([loadDevices(false), loadPolicies()]);
       } catch (err) {
         toast(`删除失败: ${err.message}`, 'error');
       }
@@ -578,7 +578,7 @@ function switchDeviceTab(tabName) {
 
   if (tabName === 'vlan') {
     const hasCached = state.deviceVlanMap.has(idx);
-    if (hasCached) renderDeviceVlan(idx);
+    renderDeviceVlan(idx);
     loadDeviceVlan(idx, hasCached);
   } else if (tabName === 'ports') {
     const hasCached = state.devicePortsMap.has(idx);
@@ -593,6 +593,19 @@ function switchDeviceTab(tabName) {
 }
 
 async function selectDevice(deviceIndex, fetchNow = true) {
+  const latest = beginRequest('selection');
+  if (deviceIndex !== state.selectedDeviceIndex) {
+    state.chart.data = null;
+    updateMainChartMetrics();
+    document.getElementById('port-chart-container').replaceChildren();
+    document.getElementById('chart-port-select').replaceChildren();
+    document.getElementById('chart-limit-badge').textContent = '';
+    document.getElementById('pvid-target-select').replaceChildren();
+    document.getElementById('selected-ports-count').textContent = '0';
+    document.getElementById('selected-ports-preview').textContent = '';
+    document.getElementById('btn-manual-limit-selected').disabled = true;
+    document.getElementById('btn-schedule-selected').disabled = true;
+  }
   state.selectedDeviceIndex = deviceIndex;
   state.selectedPortsForDevice.clear();
   state.selectedVlansForDelete.clear();
@@ -615,22 +628,25 @@ async function selectDevice(deviceIndex, fetchNow = true) {
     chartCard.classList.toggle('hidden', isLocal);
   }
 
+  if (state.deviceTab === 'vlan') {
+    renderDevicePorts(deviceIndex);
+    renderDeviceVlan(deviceIndex);
+    await loadDeviceVlan(deviceIndex);
+    return;
+  }
   if (fetchNow || !state.devicePortsMap.has(deviceIndex)) {
     await loadDevicePorts(deviceIndex);
   } else {
     renderDevicePorts(deviceIndex);
   }
 
-  if (!isLocal) {
+  if (latest() && state.selectedDeviceIndex === deviceIndex && !isLocal) {
     loadPortChart(deviceIndex, state.chart.portId || '1', state.chart.mode);
-  }
-
-  if (state.deviceTab === 'vlan') {
-    await loadDeviceVlan(deviceIndex);
   }
 }
 
 async function loadDevicePorts(deviceIndex, silent = false) {
+  const latest = beginRequest('ports:' + deviceIndex);
   const dev = state.devices.find((d) => d.deviceIndex === deviceIndex);
   if (!dev) return;
 
@@ -639,7 +655,7 @@ async function loadDevicePorts(deviceIndex, silent = false) {
   if (state.selectedDeviceIndex === deviceIndex) {
     setRefreshStamp('ports-refresh-stamp', 'loading', '正在刷新端口...');
   }
-  if (!silent) {
+  if (!silent && state.selectedDeviceIndex === deviceIndex) {
     tbody.innerHTML = '<tr><td colspan="9" class="empty-cell">正在从交换机读取端口实时配置...</td></tr>';
     grid.innerHTML = '<div style="grid-column:1/-1;color:#94a3b8;text-align:center;padding:18px;">正在读取端口状态...</div>';
   }
@@ -647,6 +663,7 @@ async function loadDevicePorts(deviceIndex, silent = false) {
   try {
     const qs = dev.source === 'local' ? '' : `?projectId=${encodeURIComponent(dev.projectId || '')}`;
     const data = await api(`/api/devices/${encodeURIComponent(deviceIndex)}/ports${qs}`);
+    if (!latest() || !state.devices.some((d) => d.deviceIndex === deviceIndex)) return [];
     state.devicePortsMap.set(deviceIndex, data.ports || []);
     if (state.selectedDeviceIndex === deviceIndex) {
       renderDevicePorts(deviceIndex);
@@ -654,10 +671,11 @@ async function loadDevicePorts(deviceIndex, silent = false) {
     }
     return data.ports || [];
   } catch (err) {
+    if (!latest()) return [];
     if (state.selectedDeviceIndex === deviceIndex) {
       setRefreshStamp('ports-refresh-stamp', 'idle', '');
     }
-    if (!silent) {
+    if (!silent && state.selectedDeviceIndex === deviceIndex) {
       tbody.innerHTML = `<tr><td colspan="9" class="empty-cell error-text">读取端口失败: ${escHtml(err.message)}</td></tr>`;
       grid.innerHTML = '';
       toast(`读取端口失败: ${err.message}`, 'error', 5000);
@@ -667,9 +685,13 @@ async function loadDevicePorts(deviceIndex, silent = false) {
 }
 
 function renderDevicePorts(deviceIndex) {
+  if (deviceIndex !== state.selectedDeviceIndex) return;
   const ports = state.devicePortsMap.get(deviceIndex) || [];
   const grid = document.getElementById('switch-panel-grid');
   const tbody = document.getElementById('ports-tbody');
+
+  const available = new Set(ports.map((p) => p.id));
+  for (const id of state.selectedPortsForDevice) if (!available.has(id)) state.selectedPortsForDevice.delete(id);
 
   // Populate port selector dropdown for the rate curve chart
   const chartSel = document.getElementById('chart-port-select');
@@ -736,7 +758,7 @@ function renderDevicePorts(deviceIndex) {
         limitSummary = `出 ${p.egressMbps}M`;
       }
 
-      const tip = `端口 ${p.id}${p.comment ? ' (' + p.comment + ')' : ''}\n状态: ${isOff ? '已关闭' : isUp ? p.speed : '未连接'}\n入口限速: ${p.ingressMbps > 0 ? p.ingressMbps + ' Mb/s' : '不限速'}\n出口限速: ${p.egressMbps > 0 ? p.egressMbps + ' Mb/s' : '不限速'}`;
+      const tip = `端口 ${p.id}${p.comment ? ' (' + p.comment + ')' : ''}\n状态: ${isOff ? '已关闭' : isUp ? p.speed : '未连接'}\n入口限速: ${p.ingressMbps > 0 ? p.ingressMbps + ' Mbps' : '不限速'}\n出口限速: ${p.egressMbps > 0 ? p.egressMbps + ' Mbps' : '不限速'}`;
 
       return `
         <div class="port-tile ${stateClasses}" data-port="${escHtml(p.id)}" title="${escHtml(tip)}">
@@ -800,10 +822,10 @@ function renderDevicePorts(deviceIndex) {
             : '<span class="pill pill-offline">未连接</span>';
         const pvidHtml = `<span class="pill pill-pvid">${escHtml(p.pvid || '1')}</span>`;
         const inPill = p.ingressMbps > 0
-          ? `<span class="pill pill-limit">${escHtml(p.ingressMbps)} Mb/s</span>`
+          ? `<span class="pill pill-limit">${escHtml(p.ingressMbps)} Mbps</span>`
           : '<span class="pill pill-unlimited">不限速</span>';
         const outPill = p.egressMbps > 0
-          ? `<span class="pill pill-limit">${escHtml(p.egressMbps)} Mb/s</span>`
+          ? `<span class="pill pill-limit">${escHtml(p.egressMbps)} Mbps</span>`
           : '<span class="pill pill-unlimited">不限速</span>';
 
         const upZero = !p.liveUpBps || Number(p.liveUpBps) === 0;
@@ -888,7 +910,11 @@ function renderDevicePorts(deviceIndex) {
     selectedArr.length > 0 ? `（端口 ${selectedArr.join(', ')}）` : '';
   document.getElementById('btn-manual-limit-selected').disabled = selectedArr.length === 0;
   document.getElementById('btn-schedule-selected').disabled = selectedArr.length === 0;
-  document.getElementById('ports-check-all').checked = ports.length > 0 && selectedArr.length === ports.length;
+  const checkAll = document.getElementById('ports-check-all');
+  const checked = filteredPorts.filter((p) => state.selectedPortsForDevice.has(p.id)).length;
+  checkAll.checked = checked > 0 && checked === filteredPorts.length;
+  checkAll.indeterminate = checked > 0 && checked < filteredPorts.length;
+  checkAll.disabled = filteredPorts.length === 0;
 }
 
 async function promptRenameDevice(dev) {
@@ -1012,7 +1038,7 @@ function renderPolicies() {
       <tr>
         <td colspan="7" class="empty-cell">
           ${state.policies.length === 0
-            ? '还没有创建定时限速策略。点击右上角 <strong>“+ 新建定时策略”</strong> 添加第一条规则（例如每天 19:00 将端口1限速为 614.4 Mb/s）。'
+            ? '还没有创建定时限速策略。点击右上角 <strong>“+ 新建定时策略”</strong> 添加第一条规则（例如每天 19:00 将端口1限速为 600 Mbps）。'
             : '没有匹配筛选条件的策略。'}
         </td>
       </tr>
@@ -1158,6 +1184,8 @@ function setRateControl(prefix, cfg) {
   const presets = document.querySelector(`.quick-chips-row[data-preset-for="${prefix}"]`);
 
   const showInput = mode === 'limit';
+  input.disabled = !showInput;
+  input.required = showInput;
   wrap.classList.toggle('hidden', !showInput);
   if (presets) presets.classList.toggle('hidden', !showInput);
   if (showInput && cfg?.mbps !== undefined && cfg?.mbps !== null) {
@@ -1169,13 +1197,7 @@ function getRateControl(prefix) {
   const seg = document.querySelector(`.segmented[data-rate-target="${prefix}"]`);
   const active = seg.querySelector('.seg-btn.active');
   const mode = active ? active.dataset.mode : 'keep';
-  if (mode === 'keep') return { mode: 'keep', mbps: 0 };
-  if (mode === 'unlimited') return { mode: 'unlimited', mbps: 0 };
-  const val = Number(document.getElementById(`${prefix}-val`).value);
-  if (!Number.isFinite(val) || val < 0) {
-    throw new Error('请输入有效的限速数值 (Mb/s)');
-  }
-  return val === 0 ? { mode: 'unlimited', mbps: 0 } : { mode: 'limit', mbps: val };
+  return normalizeRateConfig({ mode, mbps: document.getElementById(`${prefix}-val`).value });
 }
 
 function bindSegmentedControls() {
@@ -1191,28 +1213,41 @@ function bindSegmentedControls() {
 
   document.querySelectorAll('.quick-chips-row[data-preset-for]').forEach((row) => {
     const target = row.dataset.presetFor;
-    row.querySelectorAll('.chip').forEach((chip) => {
-      chip.addEventListener('click', () => {
-        setRateControl(target, { mode: 'limit', mbps: chip.dataset.mbps });
-      });
-    });
+    for (const mbps of RATE_PRESETS) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip';
+      chip.dataset.mbps = String(mbps);
+      chip.textContent = String(mbps);
+      chip.title = `${mbps} Mbps`;
+      chip.addEventListener('click', () => setRateControl(target, { mode: 'limit', mbps }));
+      row.append(chip);
+    }
   });
 }
 
 // ---------- Policy Modal ----------
+function policyPortIds(devId) {
+  const cached = state.devicePortsMap.get(devId);
+  if (cached?.length) return cached.map((p) => String(p.id));
+  const dev = state.devices.find((item) => item.deviceIndex === devId);
+  if (!dev) return [];
+  const count = Number(dev.portCount) || 24;
+  return Array.from({ length: count }, (_, i) => String(i + 1));
+}
+
 function renderModalPortGrid() {
   const devId = document.getElementById('pm-device').value;
   const cachedPorts = state.devicePortsMap.get(devId) || [];
-  const portCount = cachedPorts.length > 0 ? cachedPorts.length : 24;
+  const ids = policyPortIds(devId);
+  const portCount = ids.length;
   const portById = new Map(cachedPorts.map((p) => [p.id, p]));
 
   const grid = document.getElementById('pm-port-grid');
   const cols = Math.max(1, Math.ceil(portCount / 2));
   grid.style.gridTemplateColumns = `repeat(${cols}, minmax(42px, 1fr))`;
 
-  const nums = [];
-  for (let i = 1; i <= portCount; i++) nums.push(i);
-  const physicalNums = orderPortsPhysical(nums);
+  const physicalNums = orderPortsPhysical(ids);
 
   const items = [];
   for (const i of physicalNums) {
@@ -1221,7 +1256,7 @@ function renderModalPortGrid() {
     const selected = state.modalSelectedPorts.has(pid) ? 'selected' : '';
     const up = info?.status === 'on' ? 'up' : '';
     const tip = info
-      ? `端口 ${pid}${info.comment ? ' (' + info.comment + ')' : ''} | 当前入口: ${info.ingressMbps > 0 ? info.ingressMbps + 'M' : '不限速'} | 出口: ${info.egressMbps > 0 ? info.egressMbps + 'M' : '不限速'}`
+      ? `端口 ${pid}${info.comment ? ' (' + info.comment + ')' : ''} | 当前入口: ${info.ingressMbps > 0 ? info.ingressMbps + ' Mbps' : '不限速'} | 出口: ${info.egressMbps > 0 ? info.egressMbps + ' Mbps' : '不限速'}`
       : `端口 ${pid}`;
     items.push(`
       <button type="button" class="port-pick-btn ${selected} ${up}" data-port="${pid}" title="${escHtml(tip)}">
@@ -1271,7 +1306,7 @@ async function openPolicyModal(policy = null, prefill = null) {
   state.modalSelectedPorts = new Set((policy?.ports || prefill?.ports || ['1']).map(String));
   renderModalPortGrid();
 
-  setRateControl('pm-ingress', policy?.ingress || { mode: 'limit', mbps: 614.4 });
+  setRateControl('pm-ingress', policy?.ingress || { mode: 'limit', mbps: 600 });
   setRateControl('pm-egress', policy?.egress || { mode: 'keep', mbps: 0 });
 
   modal.classList.remove('hidden');
@@ -1291,6 +1326,10 @@ async function handlePolicySubmit(e) {
     return;
   }
 
+  const actualPorts = state.devicePortsMap.get(deviceIndex);
+  if (actualPorts?.length && [...state.modalSelectedPorts].some((id) => !actualPorts.some((p) => p.id === id))) {
+    return toast('所选端口不属于当前设备，请重新选择', 'error');
+  }
   const ports = [...state.modalSelectedPorts].sort((a, b) => Number(a) - Number(b));
   if (ports.length === 0) {
     toast('请至少选择一个目标端口', 'error');
@@ -1356,6 +1395,7 @@ function openManualModal(deviceIndex, ports) {
   const dev = state.devices.find((d) => d.deviceIndex === deviceIndex);
   if (!dev) return;
   const sortedPorts = [...ports].sort((a, b) => Number(a) - Number(b));
+  state.manualChart.data = null;
   state.manualContext = { dev, ports: sortedPorts };
 
   document.getElementById('manual-target-info').innerHTML =
@@ -1384,18 +1424,6 @@ function openManualModal(deviceIndex, ports) {
 }
 
 // ---------- Port Rate History Curve (SVG Smooth Spline Chart) ----------
-function convertSpeedUnit(kbpsBytes, unit) {
-  const val = Number(kbpsBytes || 0);
-  if (unit === 'Mbps') return Number(((val * 8) / 1000).toFixed(2));
-  return Number(val.toFixed(1));
-}
-
-function formatChartVal(kbpsBytes, unit) {
-  const v = convertSpeedUnit(kbpsBytes, unit);
-  const label = unit === 'Mbps' ? 'Mb/s' : 'KB/s';
-  return `${v.toLocaleString('en-US', { maximumFractionDigits: 2 })} ${label}`;
-}
-
 function updateChartLimitBadge(deviceIndex, portId) {
   const badge = document.getElementById('chart-limit-badge');
   if (!badge) return;
@@ -1405,287 +1433,9 @@ function updateChartLimitBadge(deviceIndex, portId) {
     badge.textContent = '';
     return;
   }
-  const inTxt = p.ingressMbps > 0 ? `${p.ingressMbps} Mb/s` : '不限速';
-  const outTxt = p.egressMbps > 0 ? `${p.egressMbps} Mb/s` : '不限速';
+  const inTxt = p.ingressMbps > 0 ? `${p.ingressMbps} Mbps` : '不限速';
+  const outTxt = p.egressMbps > 0 ? `${p.egressMbps} Mbps` : '不限速';
   badge.textContent = `当前入口限速: ${inTxt} · 出口限速: ${outTxt}`;
-}
-
-function buildSmoothSvgPath(pts) {
-  if (!pts.length) return '';
-  if (pts.length === 1) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
-  // Monotone-clamped cubic Bezier to keep curves smooth without dipping below baseline
-  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[Math.max(0, i - 1)];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const p3 = pts[Math.min(pts.length - 1, i + 2)];
-    const dx = (p2.x - p1.x) / 3;
-    let m1 = (p2.y - p0.y) / (p2.x - p0.x || 1);
-    let m2 = (p3.y - p1.y) / (p3.x - p1.x || 1);
-    const secant = (p2.y - p1.y) / (p2.x - p1.x || 1);
-    if (secant === 0) { m1 = 0; m2 = 0; }
-    else {
-      if (m1 * secant < 0) m1 = 0;
-      if (m2 * secant < 0) m2 = 0;
-      const maxSlope = 2.5 * Math.abs(secant);
-      m1 = Math.max(-maxSlope, Math.min(maxSlope, m1));
-      m2 = Math.max(-maxSlope, Math.min(maxSlope, m2));
-    }
-    const c1x = p1.x + dx;
-    const c1y = p1.y + m1 * dx;
-    const c2x = p2.x - dx;
-    const c2y = p2.y - m2 * dx;
-    d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
-  }
-  return d;
-}
-
-function formatAxisLabel(ts, mode) {
-  const d = new Date(ts);
-  const pad = (n) => String(n).padStart(2, '0');
-  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  if (mode === 'week') return `${d.getMonth() + 1}-${d.getDate()} ${hm}`;
-  return hm;
-}
-
-function formatFullTs(ts) {
-  const d = new Date(ts);
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function renderSpeedChart(containerEl, historyData, unit, limitInfo = null, compact = false) {
-  if (!containerEl) return;
-  if (!historyData || !Array.isArray(historyData.points) || historyData.points.length === 0) {
-    containerEl.innerHTML = '<div class="chart-empty">当前时间范围内暂无流量统计数据</div>';
-    return;
-  }
-
-  const { mode, startTs, endTs, points } = historyData;
-  const measuredW = Math.round(containerEl.clientWidth || containerEl.parentElement?.clientWidth || 0);
-  const W = Math.max(compact ? 480 : 620, measuredW || (compact ? 640 : 1080));
-  const H = compact ? 215 : 280;
-  const padL = 70;
-  const padR = 24;
-  const padT = 34;
-  const padB = 34;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
-
-  const series = points.map((p) => ({
-    ts: p.ts,
-    upKBps: p.upKBps,
-    downKBps: p.downKBps,
-    up: convertSpeedUnit(p.upKBps, unit),
-    down: convertSpeedUnit(p.downKBps, unit),
-  }));
-
-  const minX = Math.min(startTs, series[0].ts);
-  const maxX = Math.max(endTs, series[series.length - 1].ts);
-  const spanX = Math.max(1, maxX - minX);
-
-  let maxVal = 0;
-  for (const s of series) {
-    if (s.up > maxVal) maxVal = s.up;
-    if (s.down > maxVal) maxVal = s.down;
-  }
-
-  // Optional active ingress rate-limit reference line (converted to current unit)
-  let limitLineVal = null;
-  let limitLineLabel = '';
-  if (limitInfo && limitInfo.ingressMbps > 0) {
-    limitLineVal = unit === 'Mbps' ? limitInfo.ingressMbps : (limitInfo.ingressMbps * 1000) / 8;
-    limitLineLabel = `入口限速 ${limitInfo.ingressMbps} Mb/s`;
-  }
-
-  // Update legend limit indicator on main chart
-  if (!compact) {
-    const legendLimitEl = document.getElementById('chart-legend-limit');
-    if (legendLimitEl) {
-      legendLimitEl.classList.toggle('hidden', !(limitInfo && limitInfo.ingressMbps > 0));
-    }
-  }
-
-  // Nice rounded Y ceiling
-  const rawMax = Math.max(maxVal * 1.15, 10);
-  const mag = Math.pow(10, Math.floor(Math.log10(rawMax)));
-  const niceStep = [1, 2, 2.5, 5, 10].find((f) => f * mag >= rawMax / 5) * mag;
-  const yMax = Math.max(niceStep * 5, 5);
-
-  const xOf = (ts) => padL + ((ts - minX) / spanX) * plotW;
-  const yOf = (v) => padT + plotH - (Math.min(Math.max(v, 0), yMax) / yMax) * plotH;
-
-  const upPts = series.map((s) => ({ x: xOf(s.ts), y: yOf(s.up) }));
-  const downPts = series.map((s) => ({ x: xOf(s.ts), y: yOf(s.down) }));
-  const upPath = buildSmoothSvgPath(upPts);
-  const downPath = buildSmoothSvgPath(downPts);
-  const baseY = padT + plotH;
-  const upArea = upPath ? `${upPath} L ${upPts[upPts.length - 1].x.toFixed(1)} ${baseY} L ${upPts[0].x.toFixed(1)} ${baseY} Z` : '';
-  const downArea = downPath ? `${downPath} L ${downPts[downPts.length - 1].x.toFixed(1)} ${baseY} L ${downPts[0].x.toFixed(1)} ${baseY} Z` : '';
-
-  // Day boundary shaded bands with collision-free date labels (legend is rendered in HTML bar above)
-  let dayBandsSvg = '';
-  const firstDayEnd = new Date(minX);
-  firstDayEnd.setHours(24, 0, 0, 0);
-  const boundaryTs = firstDayEnd.getTime();
-  const fmtDateCN = (ts) => {
-    const d = new Date(ts);
-    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
-  };
-  const unitTitle = unit === 'Mbps' ? '平均速率 (Mb/s)' : '平均速率 (KB/s)';
-  const unitTitleRight = padL + 112;
-
-  if (boundaryTs > minX && boundaryTs < maxX && mode !== 'week') {
-    const bx = xOf(boundaryTs);
-    const leftBandW = bx - padL;
-    const rightBandW = padL + plotW - bx;
-    dayBandsSvg += `<rect x="${bx.toFixed(1)}" y="${padT}" width="${rightBandW.toFixed(1)}" height="${plotH}" fill="#f1f5f9" opacity="0.7" />`;
-    dayBandsSvg += `<line x1="${bx.toFixed(1)}" y1="${padT}" x2="${bx.toFixed(1)}" y2="${baseY}" stroke="#cbd5e1" stroke-dasharray="3 3" />`;
-
-    const leftCenter = (padL + bx) / 2;
-    if (leftBandW >= 110 && leftCenter - 48 > unitTitleRight) {
-      dayBandsSvg += `<text x="${leftCenter.toFixed(1)}" y="${padT - 10}" text-anchor="middle" fill="#64748b" font-size="11.5" font-weight="500">${fmtDateCN(minX)}</text>`;
-    } else if (bx - unitTitleRight >= 100) {
-      dayBandsSvg += `<text x="${((unitTitleRight + bx) / 2).toFixed(1)}" y="${padT - 10}" text-anchor="middle" fill="#64748b" font-size="11.5" font-weight="500">${fmtDateCN(minX)}</text>`;
-    }
-
-    const rightCenter = (bx + padL + plotW) / 2;
-    if (rightBandW >= 105) {
-      dayBandsSvg += `<text x="${rightCenter.toFixed(1)}" y="${padT - 10}" text-anchor="middle" fill="#64748b" font-size="11.5" font-weight="500">${fmtDateCN(maxX)}</text>`;
-    } else if (rightBandW >= 78) {
-      dayBandsSvg += `<text x="${(padL + plotW - 2).toFixed(1)}" y="${padT - 10}" text-anchor="end" fill="#64748b" font-size="11.5" font-weight="500">${fmtDateCN(maxX)}</text>`;
-    }
-  } else {
-    const rangeLabel = `${fmtDateCN(minX)}${mode === 'week' ? ' ~ ' + fmtDateCN(maxX) : ''}`;
-    dayBandsSvg += `<text x="${(padL + plotW).toFixed(1)}" y="${padT - 10}" text-anchor="end" fill="#64748b" font-size="11.5" font-weight="500">${rangeLabel}</text>`;
-  }
-
-  // Y grid & labels
-  let yGridSvg = '';
-  for (let i = 0; i <= 5; i++) {
-    const v = niceStep * i;
-    const y = yOf(v);
-    yGridSvg += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + plotW}" y2="${y.toFixed(1)}" stroke="${i === 0 ? '#cbd5e1' : '#e2e8f0'}" stroke-width="1" />`;
-    yGridSvg += `<text x="${padL - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="#64748b" font-size="11.5">${v.toLocaleString('en-US', { maximumFractionDigits: 1 })}</text>`;
-  }
-
-  // X ticks
-  const tickCount = mode === 'week' ? 7 : Math.min(8, Math.max(5, Math.floor(plotW / 130)));
-  let xTicksSvg = '';
-  for (let i = 0; i <= tickCount; i++) {
-    const ts = minX + (spanX * i) / tickCount;
-    const x = xOf(ts);
-    xTicksSvg += `<text x="${x.toFixed(1)}" y="${H - 10}" text-anchor="${i === 0 ? 'start' : i === tickCount ? 'end' : 'middle'}" fill="#64748b" font-size="11.5">${formatAxisLabel(ts, mode)}</text>`;
-  }
-
-  // Optional rate-limit dashed reference line with crisp pill label (only if within visible range)
-  let limitLineSvg = '';
-  if (limitLineVal !== null && limitLineVal <= yMax) {
-    const ly = yOf(limitLineVal);
-    const placeBelow = ly < padT + 26;
-    const pillH = 20;
-    const pillW = Math.max(108, limitLineLabel.length * 7.6 + 18);
-    const pillX = padL + plotW - pillW - 4;
-    const pillY = placeBelow ? ly + 5 : ly - pillH - 4;
-    const textY = pillY + 13.5;
-    limitLineSvg = `
-      <line x1="${padL}" y1="${ly.toFixed(1)}" x2="${padL + plotW}" y2="${ly.toFixed(1)}" stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="6 4" />
-      <rect x="${pillX.toFixed(1)}" y="${pillY.toFixed(1)}" width="${pillW.toFixed(1)}" height="${pillH}" rx="4" fill="#fffbeb" fill-opacity="0.94" stroke="#fde68a" stroke-width="1" />
-      <text x="${(pillX + pillW / 2).toFixed(1)}" y="${textY.toFixed(1)}" text-anchor="middle" fill="#b45309" font-size="11" font-weight="600">${escHtml(limitLineLabel)}</text>
-    `;
-  }
-
-  const gradId = `cg_${Math.random().toString(36).slice(2, 8)}`;
-
-  containerEl.innerHTML = `
-    <svg class="chart-svg" viewBox="0 0 ${W} ${H}">
-      <defs>
-        <linearGradient id="${gradId}_down" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#10b981" stop-opacity="0.22" />
-          <stop offset="100%" stop-color="#10b981" stop-opacity="0.01" />
-        </linearGradient>
-        <linearGradient id="${gradId}_up" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.20" />
-          <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.01" />
-        </linearGradient>
-      </defs>
-      ${dayBandsSvg}
-      ${yGridSvg}
-      <text x="${padL}" y="${padT - 10}" fill="#64748b" font-size="11.5" font-weight="500">${unitTitle}</text>
-      <path d="${downArea}" fill="url(#${gradId}_down)" />
-      <path d="${upArea}" fill="url(#${gradId}_up)" />
-      <path d="${downPath}" fill="none" stroke="#10b981" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
-      <path d="${upPath}" fill="none" stroke="#0ea5e9" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
-      ${limitLineSvg}
-      ${xTicksSvg}
-      <line class="hover-line hidden" x1="0" y1="${padT}" x2="0" y2="${baseY}" stroke="#64748b" stroke-width="1" stroke-dasharray="3 3" />
-      <circle class="hover-dot-down hidden" cx="0" cy="0" r="4.5" fill="#10b981" stroke="#fff" stroke-width="2" />
-      <circle class="hover-dot-up hidden" cx="0" cy="0" r="4.5" fill="#0ea5e9" stroke="#fff" stroke-width="2" />
-      <rect class="hover-overlay" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair;" />
-    </svg>
-    <div class="chart-tooltip hidden"></div>
-  `;
-
-  // Interactive hover crosshair & tooltip
-  const svg = containerEl.querySelector('.chart-svg');
-  const overlay = containerEl.querySelector('.hover-overlay');
-  const hoverLine = containerEl.querySelector('.hover-line');
-  const dotUp = containerEl.querySelector('.hover-dot-up');
-  const dotDown = containerEl.querySelector('.hover-dot-down');
-  const tooltip = containerEl.querySelector('.chart-tooltip');
-
-  overlay.addEventListener('mousemove', (ev) => {
-    const rect = svg.getBoundingClientRect();
-    const relX = ((ev.clientX - rect.left) / rect.width) * W;
-    const hoverTs = minX + ((relX - padL) / plotW) * spanX;
-
-    // Nearest point lookup
-    let bestIdx = 0;
-    let bestDist = Infinity;
-    for (let i = 0; i < series.length; i++) {
-      const dist = Math.abs(series[i].ts - hoverTs);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestIdx = i;
-      }
-    }
-    const pt = series[bestIdx];
-    const px = upPts[bestIdx].x;
-    hoverLine.setAttribute('x1', px.toFixed(1));
-    hoverLine.setAttribute('x2', px.toFixed(1));
-    hoverLine.classList.remove('hidden');
-
-    dotUp.setAttribute('cx', px.toFixed(1));
-    dotUp.setAttribute('cy', upPts[bestIdx].y.toFixed(1));
-    dotUp.classList.remove('hidden');
-
-    dotDown.setAttribute('cx', px.toFixed(1));
-    dotDown.setAttribute('cy', downPts[bestIdx].y.toFixed(1));
-    dotDown.classList.remove('hidden');
-
-    tooltip.innerHTML = `
-      <div class="chart-tooltip-time">${formatFullTs(pt.ts)}</div>
-      <div class="chart-tooltip-row"><span style="color:#38bdf8;">● 上行速率</span><strong>${formatChartVal(pt.upKBps, unit)}</strong></div>
-      <div class="chart-tooltip-row"><span style="color:#34d399;">● 下行速率</span><strong>${formatChartVal(pt.downKBps, unit)}</strong></div>
-    `;
-    tooltip.classList.remove('hidden');
-
-    const tipW = tooltip.offsetWidth || 175;
-    const cursorX = ev.clientX - rect.left;
-    const cursorY = ev.clientY - rect.top;
-    const left = cursorX + 16 + tipW > rect.width ? Math.max(8, cursorX - tipW - 14) : cursorX + 16;
-    const top = Math.max(8, Math.min(rect.height - 86, cursorY - 24));
-    tooltip.style.left = `${left}px`;
-    tooltip.style.top = `${top}px`;
-  });
-
-  overlay.addEventListener('mouseleave', () => {
-    hoverLine.classList.add('hidden');
-    dotUp.classList.add('hidden');
-    dotDown.classList.add('hidden');
-    tooltip.classList.add('hidden');
-  });
 }
 
 function rerenderActiveCharts() {
@@ -1734,21 +1484,25 @@ function updateMainChartMetrics() {
 async function loadPortChart(deviceIndex, portId, mode, silent = false) {
   const dev = state.devices.find((d) => d.deviceIndex === deviceIndex);
   if (!dev) return;
+  if (dev.source === 'local' || deviceIndex !== state.selectedDeviceIndex) return;
+  const latest = beginRequest('chart');
+  const stillSelected = () => latest() && state.selectedDeviceIndex === deviceIndex &&
+    String(state.chart.portId) === String(portId) && state.chart.mode === mode;
   const container = document.getElementById('port-chart-container');
   if (!silent) {
+    state.chart.data = null;
+    updateMainChartMetrics();
     container.innerHTML = '<div class="chart-empty">正在从 TP-LINK 商云加载端口速率曲线...</div>';
   }
   try {
     const data = await api(`/api/devices/${encodeURIComponent(deviceIndex)}/ports/${encodeURIComponent(portId)}/speed-history?projectId=${encodeURIComponent(dev.projectId)}&mode=${encodeURIComponent(mode)}`);
-    if (state.selectedDeviceIndex !== deviceIndex || String(state.chart.portId) !== String(portId) || state.chart.mode !== mode) {
-      return;
-    }
+    if (!stillSelected()) return;
     state.chart.data = data;
     updateMainChartMetrics();
     const portInfo = (state.devicePortsMap.get(deviceIndex) || []).find((p) => p.id === String(portId));
     renderSpeedChart(container, data, state.chart.unit, portInfo, false);
   } catch (err) {
-    if (!silent) {
+    if (!silent && stillSelected()) {
       state.chart.data = null;
       updateMainChartMetrics();
       container.innerHTML = `<div class="chart-empty error-text">加载速率曲线失败: ${escHtml(err.message)}</div>`;
@@ -1759,14 +1513,19 @@ async function loadPortChart(deviceIndex, portId, mode, silent = false) {
 async function loadManualPortChart(deviceIndex, portId, mode) {
   const dev = state.devices.find((d) => d.deviceIndex === deviceIndex);
   if (!dev) return;
+  const latest = beginRequest('manualChart');
+  const context = state.manualContext;
+  state.manualChart.data = null;
   const container = document.getElementById('manual-chart-container');
   container.innerHTML = '<div class="chart-empty">正在加载端口速率曲线...</div>';
   try {
     const data = await api(`/api/devices/${encodeURIComponent(deviceIndex)}/ports/${encodeURIComponent(portId)}/speed-history?projectId=${encodeURIComponent(dev.projectId)}&mode=${encodeURIComponent(mode)}`);
+    if (!latest() || context !== state.manualContext) return;
     state.manualChart.data = data;
     const portInfo = (state.devicePortsMap.get(deviceIndex) || []).find((p) => p.id === String(portId));
     renderSpeedChart(container, data, state.manualChart.unit, portInfo, true);
   } catch (err) {
+    if (!latest() || context !== state.manualContext) return;
     state.manualChart.data = null;
     container.innerHTML = `<div class="chart-empty error-text">加载曲线失败: ${escHtml(err.message)}</div>`;
   }
@@ -1795,7 +1554,8 @@ async function handleManualSubmit(e) {
     return;
   }
 
-  const { dev, ports } = state.manualContext;
+  const context = state.manualContext;
+  const { dev, ports } = context;
   const btn = document.getElementById('mm-submit-btn');
   btn.disabled = true;
   btn.textContent = '下发中...';
@@ -1811,7 +1571,7 @@ async function handleManualSubmit(e) {
       },
     });
     toast(`已成功下发限速到 ${dev.deviceName} 端口 ${ports.join(', ')}`, 'success');
-    closeManualModal();
+    if (state.manualContext === context) closeManualModal();
     await loadDevicePorts(dev.deviceIndex);
   } catch (err) {
     toast(`下发失败: ${err.message}`, 'error', 5000);
@@ -1863,7 +1623,7 @@ function renderLogs() {
         const prefix = l.summary ? `<div style="font-weight:500;margin-bottom:3px;">${escHtml(l.summary)}</div>` : '';
         detailHtml = `${prefix}<div class="change-list">${l.changes
           .map((c) => {
-            const fmt = (v) => (v > 0 ? `${v}M` : '不限速');
+            const fmt = (v) => (v > 0 ? `${Number(v)} Mbps` : '不限速');
             return `<div>端口${escHtml(c.portId)}: 入口 ${fmt(c.previousIngressMbps)} → <strong>${fmt(c.targetIngressMbps)}</strong> ｜ 出口 ${fmt(c.previousEgressMbps)} → <strong>${fmt(c.targetEgressMbps)}</strong></div>`;
           })
           .join('')}</div>`;
@@ -2228,6 +1988,7 @@ function bindEvents() {
       document.querySelectorAll('#device-source-filter .chart-seg-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
       state.deviceSourceFilter = btn.dataset.source || 'all';
+      reconcileSelection();
       renderDeviceCards();
     });
   });
@@ -2358,9 +2119,10 @@ function bindEvents() {
   });
   document.getElementById('ports-check-all').addEventListener('change', (e) => {
     if (!state.selectedDeviceIndex) return;
-    const ports = state.devicePortsMap.get(state.selectedDeviceIndex) || [];
-    state.selectedPortsForDevice.clear();
-    if (e.target.checked) ports.forEach((p) => state.selectedPortsForDevice.add(p.id));
+    document.querySelectorAll('#ports-tbody .port-row-check').forEach((row) => {
+      if (e.target.checked) state.selectedPortsForDevice.add(row.dataset.port);
+      else state.selectedPortsForDevice.delete(row.dataset.port);
+    });
     renderDevicePorts(state.selectedDeviceIndex);
   });
   document.getElementById('btn-manual-limit-selected').addEventListener('click', () => {
@@ -2379,20 +2141,27 @@ function bindEvents() {
   document.getElementById('policy-modal-close').addEventListener('click', closePolicyModal);
   document.getElementById('policy-modal-cancel').addEventListener('click', closePolicyModal);
   document.getElementById('policy-form').addEventListener('submit', handlePolicySubmit);
-  document.getElementById('pm-device').addEventListener('change', renderModalPortGrid);
+  document.getElementById('pm-device').addEventListener('change', (event) => {
+    const ids = new Set(policyPortIds(event.target.value));
+    state.modalSelectedPorts = new Set([...state.modalSelectedPorts].filter((id) => ids.has(id)));
+    renderModalPortGrid();
+  });
   document.getElementById('pm-refresh-devices').addEventListener('click', () => loadDevices(true));
   document.getElementById('pm-load-device-ports').addEventListener('click', async () => {
     const devId = document.getElementById('pm-device').value;
     if (!devId) return toast('请先选择设备', 'error');
     toast('正在读取设备实时端口...', 'info', 2000);
-    await loadDevicePorts(devId, true);
+    const ports = await loadDevicePorts(devId, true);
+    if (document.getElementById('pm-device').value !== devId) return;
+    if (!ports?.length) return toast('端口读取失败，请检查设备连接后重试', 'error');
+    const available = new Set(policyPortIds(devId));
+    state.modalSelectedPorts = new Set([...state.modalSelectedPorts].filter((id) => available.has(id)));
     renderModalPortGrid();
     toast('端口状态已更新（绿点表示已连接）', 'success');
   });
   document.getElementById('pm-select-all-ports').addEventListener('click', () => {
     const devId = document.getElementById('pm-device').value;
-    const count = (state.devicePortsMap.get(devId) || []).length || 24;
-    for (let i = 1; i <= count; i++) state.modalSelectedPorts.add(String(i));
+    state.modalSelectedPorts = new Set(policyPortIds(devId));
     renderModalPortGrid();
   });
   document.getElementById('pm-clear-ports').addEventListener('click', () => {
@@ -2713,6 +2482,7 @@ function bindEvents() {
         body: { username, password, accountType },
       });
       state.selectedDeviceIndex = null;
+      requests.clear();
       state.devicePortsMap.clear();
       state.deviceVlanMap.clear();
       showAppShell();
@@ -2750,6 +2520,7 @@ function bindEvents() {
     try {
       await api('/api/auth/logout', { method: 'POST' });
       state.selectedDeviceIndex = null;
+      requests.clear();
       state.devicePortsMap.clear();
       state.deviceVlanMap.clear();
       showLoginScreen();
@@ -2762,6 +2533,7 @@ function bindEvents() {
 
 // ---------- 802.1Q VLAN & PVID Management ----------
 async function loadDeviceVlan(deviceIndex, silent = false) {
+  const latest = beginRequest('vlan:' + deviceIndex);
   const dev = state.devices.find((d) => d.deviceIndex === deviceIndex);
   if (!dev) return null;
   const tbody = document.getElementById('vlan-tbody');
@@ -2769,13 +2541,14 @@ async function loadDeviceVlan(deviceIndex, silent = false) {
   if (state.selectedDeviceIndex === deviceIndex) {
     setRefreshStamp('vlan-refresh-stamp', 'loading', '正在刷新 VLAN...');
   }
-  if (!silent) {
+  if (!silent && state.selectedDeviceIndex === deviceIndex) {
     tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">正在从交换机读取 802.1Q VLAN 配置...</td></tr>';
     pvidGrid.innerHTML = '<div style="grid-column:1/-1;color:#94a3b8;text-align:center;padding:18px;">正在读取端口 PVID...</div>';
   }
   try {
     const qs = dev.source === 'local' ? '' : `?projectId=${encodeURIComponent(dev.projectId || '')}`;
     const data = await api(`/api/devices/${encodeURIComponent(deviceIndex)}/vlan${qs}`);
+    if (!latest() || !state.devices.some((d) => d.deviceIndex === deviceIndex)) return null;
     state.deviceVlanMap.set(deviceIndex, data.vlan);
     if (state.selectedDeviceIndex === deviceIndex) {
       renderDeviceVlan(deviceIndex);
@@ -2783,10 +2556,11 @@ async function loadDeviceVlan(deviceIndex, silent = false) {
     }
     return data.vlan;
   } catch (err) {
+    if (!latest()) return null;
     if (state.selectedDeviceIndex === deviceIndex) {
       setRefreshStamp('vlan-refresh-stamp', 'idle', '');
     }
-    if (!silent) {
+    if (!silent && state.selectedDeviceIndex === deviceIndex) {
       tbody.innerHTML = `<tr><td colspan="7" class="empty-cell error-text">读取 VLAN 配置失败: ${escHtml(err.message)}</td></tr>`;
       pvidGrid.innerHTML = '';
       toast(`读取 VLAN 失败: ${err.message}`, 'error', 5000);
@@ -2796,6 +2570,7 @@ async function loadDeviceVlan(deviceIndex, silent = false) {
 }
 
 function renderDeviceVlan(deviceIndex) {
+  if (deviceIndex !== state.selectedDeviceIndex) return;
   const vlanCfg = state.deviceVlanMap.get(deviceIndex);
   const pill = document.getElementById('vlan-state-pill');
   const toggle = document.getElementById('vlan-enable-toggle');
@@ -2804,16 +2579,36 @@ function renderDeviceVlan(deviceIndex) {
   const pvidSel = document.getElementById('pvid-target-select');
 
   if (!vlanCfg) {
+    pvidGrid.replaceChildren();
+    pvidSel.replaceChildren();
+    pill.textContent = '尚未读取';
+    pill.className = 'pill pill-offline';
+    document.getElementById('pvid-selected-count').textContent = '0';
+    document.getElementById('pvid-selected-preview').textContent = '';
+    document.getElementById('vlan-check-all').checked = false;
+    document.getElementById('btn-apply-vlan-mode').disabled = true;
+    toggle.checked = false;
+    for (const id of ['btn-add-vlan', 'btn-apply-pvid', 'btn-del-selected-vlans']) {
+      document.getElementById(id).disabled = true;
+    }
     tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">暂无 VLAN 数据，请点击“刷新 VLAN”</td></tr>';
     return;
   }
 
+  document.getElementById('btn-apply-vlan-mode').disabled = false;
   toggle.checked = Boolean(vlanCfg.enabled);
   pill.className = `pill ${vlanCfg.enabled ? 'pill-ok' : 'pill-offline'}`;
   pill.textContent = vlanCfg.enabled ? '已开启 802.1Q' : `未开启 (${vlanCfg.mode || 'disabled'})`;
 
   const vlans = vlanCfg.vlans || [];
   const portCount = Number(vlanCfg.portCount || 24);
+  const currentVids = new Set(vlans.map((v) => v.vid));
+  for (const vid of state.selectedVlansForDelete) {
+    if (!currentVids.has(vid)) state.selectedVlansForDelete.delete(vid);
+  }
+  for (const id of state.selectedPvidPorts) {
+    if (!vlanCfg.enabled || Number(id) > portCount) state.selectedPvidPorts.delete(id);
+  }
 
   if (!vlanCfg.enabled) {
     tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">当前设备未启用 802.1Q VLAN。打开上方开关并点击 <strong>“应用开关”</strong> 即可开始配置。</td></tr>';
@@ -2929,6 +2724,15 @@ function renderDeviceVlan(deviceIndex) {
   document.getElementById('btn-apply-pvid').disabled = !vlanCfg.enabled || selPvidArr.length === 0;
 }
 
+function cacheVlanResult(dev, vlan) {
+  if (!dev || !state.devices.some((d) => d.deviceIndex === dev.deviceIndex)) return false;
+  requests.delete('vlan:' + dev.deviceIndex);
+  state.deviceVlanMap.set(dev.deviceIndex, vlan);
+  state.devicePortsMap.delete(dev.deviceIndex);
+  requests.delete('ports:' + dev.deviceIndex);
+  return state.selectedDeviceIndex === dev.deviceIndex;
+}
+
 async function handleApplyVlanMode() {
   if (!state.selectedDeviceIndex) return;
   const dev = state.devices.find((d) => d.deviceIndex === state.selectedDeviceIndex);
@@ -2949,14 +2753,14 @@ async function handleApplyVlanMode() {
       method: 'PUT',
       body: { enabled, projectId: dev?.projectId || '' },
     });
-    state.deviceVlanMap.set(state.selectedDeviceIndex, res.vlan);
+    if (!cacheVlanResult(dev, res.vlan)) return;
     renderDeviceVlan(state.selectedDeviceIndex);
     toast(enabled ? '已启用 802.1Q VLAN' : '已关闭 802.1Q VLAN', 'success');
   } catch (err) {
     toast(`切换 VLAN 开关失败: ${err.message}`, 'error', 5000);
-    renderDeviceVlan(state.selectedDeviceIndex);
+    if (dev) renderDeviceVlan(dev.deviceIndex);
   } finally {
-    btn.disabled = false;
+    btn.disabled = !state.deviceVlanMap.has(state.selectedDeviceIndex);
     btn.textContent = '应用开关';
   }
 }
@@ -2969,8 +2773,8 @@ async function executeDeleteVlans(vids) {
       method: 'DELETE',
       body: { vids, projectId: dev?.projectId || '' },
     });
+    if (!cacheVlanResult(dev, res.vlan)) return;
     state.selectedVlansForDelete.clear();
-    state.deviceVlanMap.set(state.selectedDeviceIndex, res.vlan);
     renderDeviceVlan(state.selectedDeviceIndex);
     toast(`已删除 VLAN: ${vids.join(', ')}`, 'success');
   } catch (err) {
@@ -3001,15 +2805,15 @@ async function handleApplyPvidBatch() {
       method: 'PUT',
       body: { ports, pvid, projectId: dev?.projectId || '' },
     });
+    if (!cacheVlanResult(dev, res.vlan)) return;
     state.selectedPvidPorts.clear();
-    state.deviceVlanMap.set(state.selectedDeviceIndex, res.vlan);
     renderDeviceVlan(state.selectedDeviceIndex);
     loadDevicePorts(state.selectedDeviceIndex, true);
     toast(`已将端口 ${ports.join(', ')} 的 PVID 设置为 ${pvid}`, 'success');
   } catch (err) {
     toast(`设置 PVID 失败: ${err.message}`, 'error', 5000);
   } finally {
-    btn.disabled = false;
+    btn.disabled = !state.selectedPvidPorts.size || !state.deviceVlanMap.get(state.selectedDeviceIndex)?.enabled;
     btn.textContent = '应用 PVID';
   }
 }
@@ -3130,7 +2934,7 @@ async function handleVlanSubmit(e) {
         removeFromVlan1,
       },
     });
-    state.deviceVlanMap.set(state.selectedDeviceIndex, res.vlan);
+    if (!cacheVlanResult(dev, res.vlan)) return;
     closeVlanModal();
     renderDeviceVlan(state.selectedDeviceIndex);
     loadDevicePorts(state.selectedDeviceIndex, true);

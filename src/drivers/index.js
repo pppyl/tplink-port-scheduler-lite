@@ -45,7 +45,7 @@ export async function detectSwitchProtocol(host) {
 export class LocalSwitchManager {
   constructor(getSwitchFn) {
     this.getSwitch = getSwitchFn;
-    this.clients = new Map(); // switchId -> { signature, client }
+    this.clients = new Map(); // switchId -> { signature, pending }
   }
 
   invalidate(switchId) {
@@ -66,14 +66,19 @@ export class LocalSwitchManager {
   async getClient(switchId) {
     const sw = this.getSwitch(switchId);
     if (!sw) throw new Error('交换机不存在或已被删除');
-    const sig = `${sw.host}|${sw.username}|${sw.password}|${sw.protocol}`;
+    const sig = JSON.stringify([sw.host, sw.username, sw.password, sw.protocol]);
     const cached = this.clients.get(switchId);
     if (cached && cached.signature === sig) {
-      return cached.client;
+      return cached.pending;
     }
-    const { client } = await this.createClientForConfig(sw);
-    this.clients.set(switchId, { signature: sig, client });
-    return client;
+    const pending = this.createClientForConfig(sw).then(({ client }) => client);
+    this.clients.set(switchId, { signature: sig, pending });
+    try {
+      return await pending;
+    } catch (err) {
+      if (this.clients.get(switchId)?.pending === pending) this.clients.delete(switchId);
+      throw err;
+    }
   }
 
   async testAndInspect(swConfig) {

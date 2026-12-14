@@ -1,4 +1,4 @@
-import { isLocalDeviceIndex, extractLocalSwitchId } from './store.js';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 function pad2(n) {
   return String(n).padStart(2, '0');
@@ -25,7 +25,8 @@ export function computeNextRun(policy, now = new Date()) {
   if (!policy.enabled || !Array.isArray(policy.daysOfWeek) || policy.daysOfWeek.length === 0) {
     return null;
   }
-  const [hStr, mStr] = String(policy.triggerTime || '').split(':');
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(policy.triggerTime)) return null;
+  const [hStr, mStr] = policy.triggerTime.split(':');
   const targetH = Number(hStr);
   const targetM = Number(mStr);
   if (!Number.isInteger(targetH) || !Number.isInteger(targetM)) return null;
@@ -40,14 +41,11 @@ export function computeNextRun(policy, now = new Date()) {
       0,
       0
     );
+    // In daylight-saving gaps Date can normalize a nonexistent local time.
+    if (candidate.getHours() !== targetH || candidate.getMinutes() !== targetM) continue;
     if (!policy.daysOfWeek.includes(candidate.getDay())) continue;
-    if (offsetDays === 0) {
-      const info = getLocalMinuteInfo(candidate);
-      if (candidate.getTime() < now.getTime() - 59999) continue;
-      if (policy.lastTriggeredKey === info.minuteKey) continue;
-      const nowInfo = getLocalMinuteInfo(now);
-      if (info.minuteKey < nowInfo.minuteKey) continue;
-    }
+    if (candidate.getTime() + 60000 <= now.getTime()) continue;
+    if (policy.lastTriggeredKey === getLocalMinuteInfo(candidate).minuteKey) continue;
     return candidate.toISOString();
   }
   return null;
@@ -56,337 +54,106 @@ export function computeNextRun(policy, now = new Date()) {
 export function formatRateSummary(rateCfg) {
   if (!rateCfg || rateCfg.mode === 'keep') return '保持不变';
   if (rateCfg.mode === 'unlimited' || Number(rateCfg.mbps) === 0) return '不限速';
-  return `${rateCfg.mbps} Mb/s`;
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return `${rateCfg.mbps} Mbps`;
 }
 
 export class PortScheduler {
-  constructor(store, cloudClient, localSwitchManager) {
+  constructor(store, devices, { delay = sleep } = {}) {
     this.store = store;
-    this.client = cloudClient;
-    this.localManager = localSwitchManager;
+    this.devices = devices;
+    this.delay = delay;
     this.timer = null;
-    this.running = false;
-    this.queue = Promise.resolve();
-    this.activePolicyIds = new Set();
+    this.active = new Map();
+  }
+
+  get running() {
+    return this.timer !== null;
   }
 
   start() {
     if (this.running) return;
-    this.running = true;
-    this.tick();
-    this.timer = setInterval(() => this.tick(), 1000);
-    console.log('[Scheduler] 定时端口限速调度器已启动（支持商云 + 本地直连，每秒巡检）');
+    const poll = () => {
+      try {
+        this.tick();
+      } catch (err) {
+        console.error('[Scheduler] 巡检失败', err.message);
+      }
+    };
+    this.timer = setInterval(poll, 1000);
+    poll();
   }
 
   stop() {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
-    this.running = false;
+    clearInterval(this.timer);
+    this.timer = null;
   }
 
-  enqueue(fn) {
-    const task = this.queue.then(fn);
-    this.queue = task.catch(() => {});
-    return task;
-  }
-
-  resolveDeviceMeta(deviceIndex, projectIdOverride = '') {
-    if (isLocalDeviceIndex(deviceIndex)) {
-      const localId = extractLocalSwitchId(deviceIndex);
-      const sw = this.store.getLocalSwitch(localId);
-      if (!sw) throw new Error('本地交换机不存在或已被删除');
-      return {
-        source: 'local',
-        localId,
-        deviceIndex,
-        projectId: 'local',
-        deviceName: sw.name || sw.host,
-        switchConfig: sw,
-      };
-    }
-    const cached = this.store.getDevicesCache().devices.find((d) => d.deviceIndex === deviceIndex);
-    const projectId = String(projectIdOverride || cached?.projectId || '').trim();
-    if (!projectId) {
-      throw new Error('缺少商云 projectId 参数，请先同步云端设备');
-    }
-    return {
-      source: 'cloud',
-      localId: null,
-      deviceIndex,
-      projectId,
-      deviceName: cached?.deviceName || deviceIndex,
-      device: cached || null,
-    };
-  }
-
-  async _applyRateLimitsOnDevice({ deviceIndex, projectId, ports, ingress, egress }) {
-    const meta = this.resolveDeviceMeta(deviceIndex, projectId);
-    if (meta.source === 'local') {
-      const driver = await this.localManager.getClient(meta.localId);
-      return driver.setPortRateLimits({
-        portIds: ports,
-        ingressConfig: ingress,
-        egressConfig: egress,
+  tick(now = new Date()) {
+    const minute = getLocalMinuteInfo(now);
+    for (const id of this.store.duePolicyIds(minute)) {
+      if (this.active.has(id)) continue;
+      this.store.patchPolicyRuntime(id, { lastTriggeredKey: minute.minuteKey });
+      this.enqueuePolicyExecution(id).catch((err) => {
+        console.error('[Scheduler] 定时任务异常', id, err.message);
       });
-    }
-    return this.client.setPortRateLimits({
-      projectId: meta.projectId,
-      devId: meta.deviceIndex,
-      portIds: ports,
-      ingressConfig: ingress,
-      egressConfig: egress,
-    });
-  }
-
-  async getDevicePorts(deviceIndex, { projectId = '', includeLiveStats = true, includeComments = true } = {}) {
-    const meta = this.resolveDeviceMeta(deviceIndex, projectId);
-    if (meta.source === 'local') {
-      const driver = await this.localManager.getClient(meta.localId);
-      const { ports } = await driver.getPorts();
-      if (ports.length > 0 && meta.switchConfig && Number(meta.switchConfig.portCount) !== ports.length) {
-        this.store.updateLocalSwitch(meta.localId, { portCount: ports.length });
-      }
-      const savedComments = this.store.getPortComments(meta.deviceIndex);
-      const enriched = ports.map((p) => ({
-        ...p,
-        comment: savedComments[p.id] ?? p.comment ?? '',
-      }));
-      return { meta, ports: enriched };
-    }
-    const ports = await this.client.getDevicePorts(meta.projectId, meta.deviceIndex, {
-      includeLiveStats,
-      includeComments,
-    });
-    return { meta, ports };
-  }
-
-  async getDeviceVlan(deviceIndex, { projectId = '' } = {}) {
-    const meta = this.resolveDeviceMeta(deviceIndex, projectId);
-    if (meta.source === 'local') {
-      const driver = await this.localManager.getClient(meta.localId);
-      const vlan = await driver.getVlanConfig();
-      if (vlan.portCount > 0 && meta.switchConfig && Number(meta.switchConfig.portCount) !== vlan.portCount) {
-        this.store.updateLocalSwitch(meta.localId, { portCount: vlan.portCount });
-      }
-      return { meta, vlan };
-    }
-    const vlan = await this.client.getVlanConfig(meta.projectId, meta.deviceIndex);
-    return { meta, vlan };
-  }
-
-  tick() {
-    const now = new Date();
-    const { minuteKey, hhmm, dayOfWeek } = getLocalMinuteInfo(now);
-    const policies = this.store.listPolicies();
-
-    for (const policy of policies) {
-      if (!policy.enabled) continue;
-      if (policy.triggerTime !== hhmm) continue;
-      if (!policy.daysOfWeek.includes(dayOfWeek)) continue;
-      if (policy.lastTriggeredKey === minuteKey) continue;
-      if (this.activePolicyIds.has(policy.id)) continue;
-
-      this.store.patchPolicyRuntime(policy.id, { lastTriggeredKey: minuteKey });
-      this.enqueuePolicyExecution(policy.id, 'schedule');
     }
   }
 
   enqueuePolicyExecution(policyId, triggerType = 'schedule') {
-    this.activePolicyIds.add(policyId);
-    const task = this.enqueue(() => this._executePolicy(policyId, triggerType));
-    return task.finally(() => {
-      this.activePolicyIds.delete(policyId);
-    });
-  }
-
-  async _executePolicy(policyId, triggerType) {
+    if (this.active.has(policyId)) return this.active.get(policyId);
     const policy = this.store.getPolicy(policyId);
-    if (!policy) {
-      throw new Error('策略不存在');
-    }
+    if (!policy) return Promise.reject(new Error('策略不存在'));
+    const task = this.devices.enqueue(policy.deviceIndex, () => this.execute(policy, triggerType))
+      .finally(() => this.active.delete(policyId));
+    this.active.set(policyId, task);
+    return task;
+  }
 
+  async execute(policy, triggerType) {
+    const scheduled = triggerType === 'schedule';
     const cfg = this.store.getConfig();
-    const maxRetries = triggerType === 'schedule' ? Math.max(0, Number(cfg.retryCount ?? 2)) : 0;
-    const retryDelayMs = Math.max(2, Number(cfg.retryDelaySec ?? 10)) * 1000;
-
-    const startTime = Date.now();
-    let lastError = null;
+    const maxRetries = scheduled ? Math.max(0, Math.min(5, Math.trunc(Number(cfg.retryCount) || 0))) : 0;
+    const delayMs = Math.max(2, Math.min(120, Number(cfg.retryDelaySec) || 10)) * 1000;
+    const start = Date.now();
     let attempts = 0;
+    let error;
+    let result;
 
-    for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
-      attempts = attempt;
+    // The policy may have changed while another operation was using the device.
+    const currentPolicy = () => {
+      const current = this.store.getPolicy(policy.id);
+      return current && current.revision === policy.revision && current.updatedAt === policy.updatedAt
+        && (!scheduled || (current.enabled && current.lastTriggeredKey === policy.lastTriggeredKey));
+    };
+
+    while (attempts <= maxRetries) {
+      if (!currentPolicy()) {
+        return { ok: false, skipped: true, error: '策略已变更、停用或删除，已取消执行' };
+      }
+      attempts++;
       try {
-        const result = await this._applyRateLimitsOnDevice({
-          deviceIndex: policy.deviceIndex,
-          projectId: policy.projectId,
-          ports: policy.ports,
-          ingress: policy.ingress,
-          egress: policy.egress,
-        });
-
-        const durationMs = Date.now() - startTime;
-        const summary = `成功应用 ${result.appliedCount} 个端口（入口: ${formatRateSummary(policy.ingress)} / 出口: ${formatRateSummary(policy.egress)}）`;
-
-        this.store.patchPolicyRuntime(policy.id, {
-          lastRunAt: new Date().toISOString(),
-          lastRunStatus: 'success',
-          lastRunSummary: summary,
-        });
-
-        const log = this.store.addLog({
-          triggerType,
-          policyId: policy.id,
-          policyName: policy.name,
-          deviceIndex: policy.deviceIndex,
-          deviceName: policy.deviceName,
-          ports: policy.ports,
-          ingress: policy.ingress,
-          egress: policy.egress,
-          status: 'success',
-          attempts,
-          durationMs,
-          changes: result.changes,
-          error: null,
-        });
-
-        console.log(`[Scheduler] [${triggerType}] 策略 "${policy.name}" 执行成功 (${durationMs}ms)`);
-        return { ok: true, log, result };
+        const meta = this.devices.resolveDeviceMeta(policy.deviceIndex, policy.projectId);
+        result = await this.devices.applyRateLimits(meta, policy);
+        error = null;
+        break;
       } catch (err) {
-        lastError = err;
-        console.error(`[Scheduler] [${triggerType}] 策略 "${policy.name}" 第 ${attempt} 次尝试失败:`, err.message);
-        if (attempt <= maxRetries) {
-          await sleep(retryDelayMs);
-        }
+        error = err.message || '未知错误';
+        if (attempts <= maxRetries && currentPolicy()) await this.delay(delayMs);
+        else break;
       }
     }
 
-    const durationMs = Date.now() - startTime;
-    const errMsg = lastError?.message || '未知错误';
-
-    this.store.patchPolicyRuntime(policy.id, {
-      lastRunAt: new Date().toISOString(),
-      lastRunStatus: 'failed',
-      lastRunSummary: `失败: ${errMsg}`,
+    // A failed disk write must never cause the device command to be sent again.
+    const status = error ? 'failed' : 'success';
+    const summary = error ? '失败: ' + error :
+      `成功应用 ${result.appliedCount} 个端口（入口: ${formatRateSummary(policy.ingress)} / 出口: ${formatRateSummary(policy.egress)}）`;
+    const log = this.store.recordPolicyRun(currentPolicy() ? policy.id : null, {
+      lastRunAt: new Date().toISOString(), lastRunStatus: status, lastRunSummary: summary,
+    }, {
+      triggerType, policyId: policy.id, policyName: policy.name, deviceIndex: policy.deviceIndex,
+      deviceName: policy.deviceName, ports: policy.ports, ingress: policy.ingress, egress: policy.egress,
+      status, attempts, durationMs: Date.now() - start, changes: result?.changes ?? [], error,
     });
-
-    const log = this.store.addLog({
-      triggerType,
-      policyId: policy.id,
-      policyName: policy.name,
-      deviceIndex: policy.deviceIndex,
-      deviceName: policy.deviceName,
-      ports: policy.ports,
-      ingress: policy.ingress,
-      egress: policy.egress,
-      status: 'failed',
-      attempts,
-      durationMs,
-      changes: [],
-      error: errMsg,
-    });
-
-    return { ok: false, log, error: errMsg };
-  }
-
-  executeManualApply({ projectId, deviceIndex, deviceName, ports, ingress, egress }) {
-    return this.enqueue(async () => {
-      const startTime = Date.now();
-      const meta = this.resolveDeviceMeta(deviceIndex, projectId);
-      const finalName = deviceName || meta.deviceName;
-      try {
-        const result = await this._applyRateLimitsOnDevice({
-          deviceIndex: meta.deviceIndex,
-          projectId: meta.projectId,
-          ports,
-          ingress,
-          egress,
-        });
-        const durationMs = Date.now() - startTime;
-        const log = this.store.addLog({
-          triggerType: 'manual_port',
-          policyId: null,
-          policyName: '手动立即限速',
-          deviceIndex: meta.deviceIndex,
-          deviceName: finalName,
-          ports,
-          ingress,
-          egress,
-          status: 'success',
-          attempts: 1,
-          durationMs,
-          changes: result.changes,
-          error: null,
-        });
-        return { ok: true, log, result };
-      } catch (err) {
-        const durationMs = Date.now() - startTime;
-        const log = this.store.addLog({
-          triggerType: 'manual_port',
-          policyId: null,
-          policyName: '手动立即限速',
-          deviceIndex: meta.deviceIndex,
-          deviceName: finalName,
-          ports,
-          ingress,
-          egress,
-          status: 'failed',
-          attempts: 1,
-          durationMs,
-          changes: [],
-          error: err.message,
-        });
-        throw Object.assign(new Error(err.message), { log });
-      }
-    });
-  }
-
-  executeVlanMutation({ deviceIndex, projectId = '', actionTitle, detailSummary, mutateFn }) {
-    return this.enqueue(async () => {
-      const startTime = Date.now();
-      const meta = this.resolveDeviceMeta(deviceIndex, projectId);
-      try {
-        const driver = meta.source === 'local'
-          ? await this.localManager.getClient(meta.localId)
-          : null;
-        const vlan = await mutateFn({ meta, driver, cloudClient: this.client });
-        const durationMs = Date.now() - startTime;
-        const log = this.store.addLog({
-          triggerType: 'vlan_config',
-          policyId: null,
-          policyName: actionTitle || 'VLAN 配置变更',
-          deviceIndex: meta.deviceIndex,
-          deviceName: meta.deviceName,
-          summary: detailSummary || '',
-          status: 'success',
-          attempts: 1,
-          durationMs,
-          changes: [],
-          error: null,
-        });
-        return { ok: true, vlan, log };
-      } catch (err) {
-        const durationMs = Date.now() - startTime;
-        const log = this.store.addLog({
-          triggerType: 'vlan_config',
-          policyId: null,
-          policyName: actionTitle || 'VLAN 配置变更',
-          deviceIndex: meta.deviceIndex,
-          deviceName: meta.deviceName,
-          summary: detailSummary || '',
-          status: 'failed',
-          attempts: 1,
-          durationMs,
-          changes: [],
-          error: err.message,
-        });
-        throw Object.assign(new Error(err.message), { log });
-      }
-    });
+    return error ? { ok: false, log, error } : { ok: true, log, result };
   }
 }

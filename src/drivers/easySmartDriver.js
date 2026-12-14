@@ -1,12 +1,14 @@
 import http from 'node:http';
 import https from 'node:https';
 import crypto from 'node:crypto';
+import { kbpsToMbps, mbpsToKbps, normalizeRateConfig } from '../../public/rateLimits.js';
+import { normalizePortIds } from '../policy.js';
 import {
   bitmaskToPortList,
   portListToUint32Mask,
   formatPortArrToStr,
   normalizeVlanEntry,
-  buildSafeVlanCopyPlan,
+  applyVlanSnapshot,
 } from '../vlanUtils.js';
 
 /**
@@ -661,8 +663,8 @@ export class EasySmartSwitchClient {
         lagId,
         ingressKbps,
         egressKbps,
-        ingressMbps: Number((ingressKbps / 1000).toFixed(3)),
-        egressMbps: Number((egressKbps / 1000).toFixed(3)),
+        ingressMbps: kbpsToMbps(ingressKbps),
+        egressMbps: kbpsToMbps(egressKbps),
         liveUpBps: null,
         liveDownBps: null,
         comment: '',
@@ -711,11 +713,9 @@ export class EasySmartSwitchClient {
    * Read-before-write + post-write verification on local switch.
    */
   async setPortRateLimits({ portIds, ingressConfig, egressConfig }) {
-    const normalizedIds = [...new Set(portIds.map((p) => String(p).trim()).filter((p) => /^\d+$/.test(p)))]
-      .sort((a, b) => Number(a) - Number(b));
-    if (normalizedIds.length === 0) {
-      throw new Error('未指定目标端口');
-    }
+    const normalizedIds = normalizePortIds(portIds);
+    const ingress = normalizeRateConfig(ingressConfig);
+    const egress = normalizeRateConfig(egressConfig);
 
     const { ports: currentPorts, formMeta } = await this.getPorts();
     const portMap = new Map(currentPorts.map((p) => [p.id, p]));
@@ -727,27 +727,12 @@ export class EasySmartSwitchClient {
       const current = portMap.get(portId);
       if (!current) throw new Error(`交换机上不存在端口 ${portId}`);
 
-      let nextIngressKbps = current.ingressKbps;
-      if (ingressConfig?.mode === 'unlimited') {
-        nextIngressKbps = 0;
-      } else if (ingressConfig?.mode === 'limit') {
-        const mbps = Number(ingressConfig.mbps);
-        if (!Number.isFinite(mbps) || mbps < 0 || mbps > 1000) {
-          throw new Error(`端口 ${portId} 入口限速值超出范围 (0-1000 Mb/s): ${ingressConfig.mbps}`);
-        }
-        nextIngressKbps = Math.round(mbps * 1000);
+      const max = current.maxMbps || 1000;
+      if (ingress.mbps > max || egress.mbps > max) {
+        throw new Error(`端口 ${portId} 限速不能超过 ${max} Mbps`);
       }
-
-      let nextEgressKbps = current.egressKbps;
-      if (egressConfig?.mode === 'unlimited') {
-        nextEgressKbps = 0;
-      } else if (egressConfig?.mode === 'limit') {
-        const mbps = Number(egressConfig.mbps);
-        if (!Number.isFinite(mbps) || mbps < 0 || mbps > 1000) {
-          throw new Error(`端口 ${portId} 出口限速值超出范围 (0-1000 Mb/s): ${egressConfig.mbps}`);
-        }
-        nextEgressKbps = Math.round(mbps * 1000);
-      }
+      const nextIngressKbps = ingress.mode === 'keep' ? current.ingressKbps : mbpsToKbps(ingress.mbps);
+      const nextEgressKbps = egress.mode === 'keep' ? current.egressKbps : mbpsToKbps(egress.mbps);
 
       const key = `${nextIngressKbps}:${nextEgressKbps}`;
       if (!batches.has(key)) {
@@ -759,8 +744,8 @@ export class EasySmartSwitchClient {
         portId,
         previousIngressMbps: current.ingressMbps,
         previousEgressMbps: current.egressMbps,
-        targetIngressMbps: Number((nextIngressKbps / 1000).toFixed(3)),
-        targetEgressMbps: Number((nextEgressKbps / 1000).toFixed(3)),
+        targetIngressMbps: kbpsToMbps(nextIngressKbps),
+        targetEgressMbps: kbpsToMbps(nextEgressKbps),
         targetIngressKbps: nextIngressKbps,
         targetEgressKbps: nextEgressKbps,
       });
@@ -786,16 +771,16 @@ export class EasySmartSwitchClient {
       const mismatches = [];
       for (const ch of changes) {
         const after = afterMap.get(ch.portId);
-        if (!after) continue;
+        if (!after) throw new Error(`限速回读缺少端口 ${ch.portId}，无法确认设置结果`);
         ch.actualIngressMbps = after.ingressMbps;
         ch.actualEgressMbps = after.egressMbps;
         // TP-LINK Easy Smart chips quantize rate limits in 64 Kbps steps
         const inOk = ch.targetIngressKbps === 0
           ? after.ingressKbps === 0
-          : Math.abs(after.ingressKbps - ch.targetIngressKbps) <= 64;
+          : after.ingressKbps > 0 && Math.abs(after.ingressKbps - ch.targetIngressKbps) <= 64;
         const outOk = ch.targetEgressKbps === 0
           ? after.egressKbps === 0
-          : Math.abs(after.egressKbps - ch.targetEgressKbps) <= 64;
+          : after.egressKbps > 0 && Math.abs(after.egressKbps - ch.targetEgressKbps) <= 64;
         if (!inOk || !outOk) {
           mismatches.push(`端口${ch.portId}(期望 ${ch.targetIngressMbps}/${ch.targetEgressMbps}M, 实际 ${after.ingressMbps}/${after.egressMbps}M)`);
         }
@@ -1038,7 +1023,7 @@ export class EasySmartSwitchClient {
     for (const [portKey, vidVal] of Object.entries(pvidMap || {})) {
       const p = Number(portKey);
       const vid = Number(vidVal);
-      if (!Number.isInteger(p) || p < 1 || p > 32) continue;
+      if (!Number.isInteger(p) || p < 1 || p > 32) throw new Error('Easy Smart PVID 端口号必须在 1 到 32 之间');
       if (!Number.isInteger(vid) || vid < 1 || vid > 4094) {
         throw new Error(`端口 ${p} 的 PVID 无效: ${vidVal}`);
       }
@@ -1069,61 +1054,7 @@ export class EasySmartSwitchClient {
   /**
    * Apply a full normalized VLAN snapshot safely to this Easy Smart switch.
    */
-  async applyVlanSnapshot(snapshot, { overwriteExtra = true } = {}) {
-    let current = await this.getVlanConfig();
-    const plan = buildSafeVlanCopyPlan(snapshot, current.portCount);
-    const appliedSteps = [];
-
-    if (!plan.enabled) {
-      if (current.enabled) {
-        current = await this.setVlanEnabled(false);
-        appliedSteps.push('已禁用 802.1Q VLAN');
-      } else {
-        appliedSteps.push('802.1Q VLAN 已处于禁用状态');
-      }
-      return { vlan: current, warnings: plan.warnings, steps: appliedSteps };
-    }
-
-    // 1. Ensure 802.1Q VLAN is enabled
-    if (!current.enabled) {
-      current = await this.setVlanEnabled(true);
-      appliedSteps.push('已启用 802.1Q VLAN');
-    }
-
-    // 2. Upsert all non-1 VLANs first so ports have membership before PVID / VLAN 1 changes
-    for (const v of plan.nonDefaultVlans) {
-      await this.upsertVlan(v);
-    }
-    if (plan.nonDefaultVlans.length > 0) {
-      appliedSteps.push(`已写入 ${plan.nonDefaultVlans.length} 个自定义 VLAN`);
-    }
-
-    // 3. Apply port PVIDs
-    if (Object.keys(plan.pvids).length > 0) {
-      await this.setPortPvids(plan.pvids);
-      appliedSteps.push(`已同步 ${Object.keys(plan.pvids).length} 个端口的 PVID`);
-    }
-
-    // 4. Update VLAN 1 (Default) membership
-    if (plan.defaultVlan) {
-      await this.upsertVlan(plan.defaultVlan);
-      appliedSteps.push('已更新默认 VLAN 1 成员端口');
-    }
-
-    // 5. Optionally delete extra non-1 VLANs not present in source snapshot
-    if (overwriteExtra) {
-      const targetVids = new Set([1, ...plan.nonDefaultVlans.map((v) => v.vid)]);
-      const afterState = await this.getVlanConfig();
-      const extraVids = afterState.vlans
-        .map((v) => v.vid)
-        .filter((vid) => vid !== 1 && !targetVids.has(vid));
-      if (extraVids.length > 0) {
-        await this.deleteVlans(extraVids);
-        appliedSteps.push(`已清理多余 VLAN: ${extraVids.join(', ')}`);
-      }
-    }
-
-    const finalVlan = await this.getVlanConfig();
-    return { vlan: finalVlan, warnings: plan.warnings, steps: appliedSteps };
+  applyVlanSnapshot(snapshot, options) {
+    return applyVlanSnapshot(this, snapshot, options);
   }
 }

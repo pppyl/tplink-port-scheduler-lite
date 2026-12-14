@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
-import {
-  bitmaskToPortList,
-  normalizeVlanEntry,
-  buildSafeVlanCopyPlan,
-} from './vlanUtils.js';
+import { SlpOperations } from './drivers/slpOperations.js';
+import { readSlpPorts, readSlpTable, decodePortPsTable } from './drivers/slpTables.js';
+
+export { decodePortPlTable, decodePortPsTable, mbpsToHexKbps } from './drivers/slpTables.js';
+export { formatPortArrToStr } from './vlanUtils.js';
 
 const BASE_URL = 'https://smbcloud.tp-link.com.cn';
 const PASSTHROUGH_PATHS = new Set([
@@ -13,15 +13,6 @@ const PASSTHROUGH_PATHS = new Set([
 
 // Error codes returned by TP-LINK SMB Cloud when session is expired / evicted
 const AUTH_ERROR_CODES = new Set([-82402, -80125, -80102, -80103, -80126, 401]);
-
-const SP_MAX_TO_MBPS = {
-  '10M': 10,
-  '100M': 100,
-  '1000M': 1000,
-  '2500M': 2500,
-  '5000M': 5000,
-  '10G': 10000,
-};
 
 /**
  * Recursively encodeURIComponent all string values (matches tumsAxios pt() transform).
@@ -67,197 +58,6 @@ export function decodePassthroughStrings(value) {
   return value;
 }
 
-/**
- * Flatten TP-LINK table array/object (matches Un() in nms.umd.min.js).
- */
-function flattenTableEntries(tableData) {
-  if (!tableData) return [];
-  const isNonEmpty = (v) => v != null && (typeof v !== 'string' || v.trim().length > 0);
-  if (Array.isArray(tableData)) {
-    return tableData
-      .map((item) => {
-        if (item && typeof item === 'object') {
-          const keys = Object.keys(item);
-          return keys.length > 0 ? item[keys[0]] : null;
-        }
-        return item;
-      })
-      .filter(isNonEmpty);
-  }
-  if (typeof tableData === 'object') {
-    return Object.values(tableData).filter(isNonEmpty);
-  }
-  return [];
-}
-
-/**
- * Decode port.pl table entries (exact match of Qn() in nms.umd.min.js).
- */
-export function decodePortPlTable(plData, plCapabilityVersion = 2.0) {
-  const entries = flattenTableEntries(plData);
-  const ports = [];
-
-  entries.forEach((raw, idx) => {
-    if (typeof raw !== 'string' || !raw.includes(';')) return;
-    const s = raw.split(';');
-    let bitStr = Number(s[7] || 0).toString(2);
-    while (bitStr.length < 19) bitStr = '0' + bitStr;
-
-    let sfpExtraBits = null;
-    let poeLimitMax = undefined;
-    if (parseFloat(plCapabilityVersion) >= 3 && s[9] !== undefined) {
-      sfpExtraBits = parseInt(s[9], 16).toString(2);
-      if (sfpExtraBits.length === 1) sfpExtraBits = '0' + sfpExtraBits;
-      poeLimitMax = s[10];
-    }
-
-    const enable = { '1': 'on', '0': 'off' }[bitStr.slice(0, 1)] || 'on';
-    const status = { '10': 'on', '00': 'off', '01': 'off', '11': 'down' }[bitStr.slice(1, 3)] || 'off';
-    const loopState = { '1': 'block', '0': 'normal' }[bitStr.slice(2, 3)] || 'normal';
-    const poeState = { '11': 'on', '00': 'nonsupport', '10': 'off' }[bitStr.slice(3, 5)] || 'nonsupport';
-    const spMax = {
-      '001': '10M',
-      '010': '100M',
-      '011': '1000M',
-      '100': '2500M',
-      '101': '5000M',
-      '110': '10G',
-    }[bitStr.slice(5, 8)] || '1000M';
-    const speed = {
-      '000': 'none',
-      '001': '10M',
-      '010': '100M',
-      '011': '1000M',
-      '100': '2500M',
-      '101': '5000M',
-      '110': '10G',
-    }[bitStr.slice(8, 11)] || 'none';
-    const duplex = { '1': 'full', '0': 'half' }[bitStr.slice(11, 12)] || 'half';
-    const spDp = {
-      '0000': 'auto',
-      '0001': '10MH',
-      '0010': '10MF',
-      '0011': '100MH',
-      '0100': '100MF',
-      '0101': '1000MH',
-      '0110': '1000MF',
-      '0111': '2500MH',
-      '1000': '2500MF',
-      '1001': '5000MH',
-      '1010': '5000MF',
-      '1011': '10GH',
-      '1100': '10GF',
-    }[bitStr.slice(12, 16)] || 'auto';
-    let media = { '00': 'RJ45', '01': 'SFP', '10': 'RJ45', '11': 'SFP' }[bitStr.slice(16, 18)] || 'RJ45';
-    if (sfpExtraBits && parseInt(sfpExtraBits, 2) > 2) {
-      media = 'SFP+';
-    }
-    const loopGlobal = { '0': 'off', '1': 'on' }[bitStr.slice(18, 19)] || 'off';
-
-    let tmnDetectState;
-    let permanentPoeState;
-    let fastPoeState;
-    if (s.length >= 9 && s[8] !== '') {
-      let w = Number(s[8] || 0).toString(2);
-      while (w.length < 6) w = '0' + w;
-      tmnDetectState = { '01': 'on', '00': 'off', '10': 'auto' }[w.slice(0, 2)];
-      permanentPoeState = { '11': 'on', '10': 'off' }[w.slice(2, 4)];
-      fastPoeState = { '11': 'on', '10': 'off' }[w.slice(4, 6)];
-    }
-
-    const ingressKbps = parseInt(s[5] || '0', 16) || 0;
-    const egressKbps = parseInt(s[6] || '0', 16) || 0;
-
-    ports.push({
-      portIndex: idx,
-      id: String(s[0]),
-      portNumber: Number(s[0]),
-      pvid: s[1] || '1',
-      lagId: s[2] || '0',
-      poeLimit: Number(s[3] || 0) / 10,
-      poeActualCons: Number(s[4] || 0) / 10,
-      ingressKbps,
-      egressKbps,
-      ingressMbps: Number((ingressKbps / 1000).toFixed(3)),
-      egressMbps: Number((egressKbps / 1000).toFixed(3)),
-      enable,
-      status,
-      loopState,
-      poeState,
-      spMax,
-      maxMbps: SP_MAX_TO_MBPS[spMax] || 1000,
-      speed,
-      duplex,
-      spDp,
-      media,
-      loopGlobal,
-      tmnDetectState,
-      permanentPoeState,
-      fastPoeState,
-      poeLimitMax,
-      raw,
-    });
-  });
-
-  ports.sort((a, b) => a.portNumber - b.portNumber);
-  return ports;
-}
-
-/**
- * Decode port.ps live traffic stats.
- * Entry format: "1,hex_up,hex_down" (in bytes/s or KB/s depending on firmware).
- */
-export function decodePortPsTable(psData) {
-  const entries = flattenTableEntries(psData);
-  const map = new Map();
-  for (const raw of entries) {
-    if (typeof raw !== 'string' || !raw.includes(',')) continue;
-    const [portId, upHex, downHex] = raw.split(',');
-    map.set(String(portId), {
-      upBps: parseInt(upHex || '0', 16) || 0,
-      downBps: parseInt(downHex || '0', 16) || 0,
-    });
-  }
-  return map;
-}
-
-/**
- * Collapse sorted port IDs into TP-LINK range format, e.g. [1,2,3,5] -> "1-3,5".
- */
-export function formatPortArrToStr(portIds) {
-  const nums = [...new Set(portIds.map((p) => Number(p)).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
-  if (nums.length === 0) return '';
-  const ranges = [];
-  let start = nums[0];
-  let prev = nums[0];
-  for (let i = 1; i < nums.length; i++) {
-    if (nums[i] === prev + 1) {
-      prev = nums[i];
-    } else {
-      ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
-      start = nums[i];
-      prev = nums[i];
-    }
-  }
-  ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
-  return ranges.join(',');
-}
-
-/**
- * Convert Mb/s (0 = unlimited) to lowercase hex Kbps string expected by TP-LINK SLP.
- */
-export function mbpsToHexKbps(mbps) {
-  if (mbps === null || mbps === undefined || mbps === '' || Number(mbps) <= 0) {
-    return '0';
-  }
-  const kbps = Math.round(Number(mbps) * 1000);
-  if (!Number.isFinite(kbps) || kbps <= 0) return '0';
-  return kbps.toString(16);
-}
-
-/**
- * TP-LINK SMB Cloud API client with cookie jar & automatic re-login.
- */
 export class TpLinkCloudClient {
   constructor(getCredentialsFn) {
     this.getCredentials = getCredentialsFn;
@@ -547,44 +347,8 @@ export class TpLinkCloudClient {
    * Fetch all ports (pl table + optional ps live speed + port comments) for a switch.
    */
   async getDevicePorts(projectId, devId, { includeLiveStats = true, includeComments = true } = {}) {
-    // 1. Fetch port.pl page by page (10 per page, matching official web UI)
-    const firstPage = await this.passthrough(projectId, devId, {
-      method: 'get',
-      port: { table: 'pl', para: { start: 0, end: 10 } },
-    });
-
-    const totalCount = Number(firstPage?.port?.count?.pl || 0);
-    const allPlEntries = flattenTableEntries(firstPage?.port?.pl);
-
-    // Fetch remaining pages if there are more ports
-    if (totalCount > allPlEntries.length) {
-      let pageStart = allPlEntries.length;
-      while (pageStart < totalCount) {
-        const pageEnd = Math.min(pageStart + 10, totalCount);
-        const page = await this.passthrough(projectId, devId, {
-          method: 'get',
-          port: { table: 'pl', para: { start: pageStart, end: pageEnd } },
-        });
-        const pageEntries = flattenTableEntries(page?.port?.pl);
-        if (pageEntries.length === 0) break;
-        allPlEntries.push(...pageEntries);
-        pageStart += Math.max(pageEntries.length, 10);
-      }
-    }
-
-    // Deduplicate by port ID in case start/end is inclusive on some firmware
-    const seen = new Set();
-    const dedupPl = [];
-    for (const entry of allPlEntries) {
-      if (typeof entry !== 'string') continue;
-      const portId = entry.split(';')[0];
-      if (!seen.has(portId)) {
-        seen.add(portId);
-        dedupPl.push(entry);
-      }
-    }
-
-    const ports = decodePortPlTable(dedupPl, 2.0);
+    const send = (param) => this.passthrough(projectId, devId, param);
+    const ports = await readSlpPorts(send);
     const portIds = ports.map((p) => p.id);
 
     // 2 & 3. Fetch port comments (cloud DB) in parallel with live stats port.ps (switch passthrough)
@@ -614,20 +378,8 @@ export class TpLinkCloudClient {
     const statsTask = (includeLiveStats && ports.length > 0)
       ? (async () => {
           try {
-            let start = 0;
-            while (start < ports.length) {
-              const end = Math.min(start + 10, ports.length);
-              const psPage = await this.passthrough(projectId, devId, {
-                method: 'get',
-                port: { table: 'ps', para: { start, end } },
-              });
-              const pageMap = decodePortPsTable(psPage?.port?.ps);
-              for (const [k, v] of pageMap.entries()) {
-                statsMap.set(k, v);
-              }
-              if (pageMap.size === 0) break;
-              start = end;
-            }
+            const rows = await readSlpTable(send, 'port', 'ps', 10, ports.length);
+            for (const [id, stats] of decodePortPsTable(rows)) statsMap.set(id, stats);
           } catch {
             // Non-fatal: live stats optional
           }
@@ -714,392 +466,39 @@ export class TpLinkCloudClient {
     };
   }
 
-  /**
-   * Read-before-write port rate-limiting.
-   * Preserves each port's existing enable, sp_dp, and poe config so nothing unrelated is altered.
-   *
-   * ingressConfig / egressConfig:
-   *   { mode: 'limit', mbps: 614.4 } | { mode: 'unlimited' } | { mode: 'keep' }
-   */
-  async setPortRateLimits({ projectId, devId, portIds, ingressConfig, egressConfig }) {
-    const normalizedIds = [...new Set(portIds.map((id) => String(id).trim()).filter(Boolean))];
-    if (normalizedIds.length === 0) {
-      throw new Error('未指定目标端口');
-    }
-
-    // Read current port table first (critical for preserving enable/sp_dp and validating sp_max)
-    const currentPorts = await this.getDevicePorts(projectId, devId, {
-      includeLiveStats: false,
-      includeComments: false,
-    });
-    const portMap = new Map(currentPorts.map((p) => [p.id, p]));
-
-    const changes = [];
-    const groups = new Map();
-
-    for (const portId of normalizedIds) {
-      const current = portMap.get(portId);
-      if (!current) {
-        throw new Error(`设备上未找到端口 ${portId}`);
-      }
-
-      let nextIngress = current.ingressMbps;
-      if (ingressConfig?.mode === 'unlimited') {
-        nextIngress = 0;
-      } else if (ingressConfig?.mode === 'limit') {
-        const val = Number(ingressConfig.mbps);
-        if (!Number.isFinite(val) || val < 0) {
-          throw new Error(`端口 ${portId} 入口限速值无效: ${ingressConfig.mbps}`);
-        }
-        if (val > current.maxMbps) {
-          throw new Error(`端口 ${portId} 入口限速 ${val} Mb/s 超过端口最大速率 ${current.maxMbps} Mb/s`);
-        }
-        nextIngress = Number(val.toFixed(3));
-      }
-
-      let nextEgress = current.egressMbps;
-      if (egressConfig?.mode === 'unlimited') {
-        nextEgress = 0;
-      } else if (egressConfig?.mode === 'limit') {
-        const val = Number(egressConfig.mbps);
-        if (!Number.isFinite(val) || val < 0) {
-          throw new Error(`端口 ${portId} 出口限速值无效: ${egressConfig.mbps}`);
-        }
-        if (val > current.maxMbps) {
-          throw new Error(`端口 ${portId} 出口限速 ${val} Mb/s 超过端口最大速率 ${current.maxMbps} Mb/s`);
-        }
-        nextEgress = Number(val.toFixed(3));
-      }
-
-      const para = {
-        enable: current.enable,
-        sp_dp: current.spDp,
-        ingress_bandwidth: mbpsToHexKbps(nextIngress),
-        egress_bandwidth: mbpsToHexKbps(nextEgress),
-      };
-
-      // Preserve PoE fields only if switch port supports PoE
-      if (current.poeState && current.poeState !== 'nonsupport') {
-        para.poe_state = current.poeState;
-        para.poe_limit = Math.round((current.poeLimit || 0) * 10);
-      }
-
-      const groupKey = JSON.stringify(para);
-      if (!groups.has(groupKey)) {
-        groups.set(groupKey, { para, portIds: [] });
-      }
-      groups.get(groupKey).portIds.push(portId);
-
-      changes.push({
-        portId,
-        previousIngressMbps: current.ingressMbps,
-        previousEgressMbps: current.egressMbps,
-        targetIngressMbps: nextIngress,
-        targetEgressMbps: nextEgress,
-        ingressHex: para.ingress_bandwidth,
-        egressHex: para.egress_bandwidth,
-      });
-    }
-
-    // Execute batched passthrough writes grouped by identical para
-    const responses = [];
-    for (const { para, portIds: groupPortIds } of groups.values()) {
-      const idStr = formatPortArrToStr(groupPortIds);
-      const res = await this.passthrough(projectId, devId, {
-        method: 'set',
-        port: {
-          table: 'pl',
-          filter: [{ id: idStr }],
-          para,
-        },
-      });
-      responses.push({ ports: idStr, para, response: res });
-    }
-
-    return {
-      appliedCount: changes.length,
-      changes,
-      responses,
-    };
+  switchOperations(projectId, devId) {
+    return new SlpOperations(
+      'cloudSlp',
+      (param) => this.passthrough(projectId, devId, param),
+      () => this.getDevicePorts(projectId, devId, { includeLiveStats: false, includeComments: false }),
+    );
   }
 
-  // ---------- 802.1Q VLAN & PVID Support (Cloud SLP) ----------
-
-  async getVlanConfig(projectId, devId) {
-    const [ports, modeRes] = await Promise.all([
-      this.getDevicePorts(projectId, devId, { includeLiveStats: false, includeComments: false }),
-      this.passthrough(projectId, devId, {
-        method: 'get',
-        vlan: { name: 'vlan_mode' },
-      }),
-    ]);
-
-    const mode = modeRes?.vlan?.vlan_mode?.mode || 'port_vlan';
-    const enabled = mode === '802.1q_vlan';
-    const portCount = ports.length || 24;
-    const pvids = {};
-    for (const p of ports) {
-      pvids[String(p.portNumber)] = Number(p.pvid || 1) || 1;
-    }
-
-    const vlans = [];
-    if (enabled) {
-      const qRes = await this.passthrough(projectId, devId, {
-        method: 'get',
-        vlan: { table: 'q', para: { start: 0, end: 100 } },
-      });
-      const total = Number(qRes?.vlan?.count?.q || 0);
-      const entries = flattenTableEntries(qRes?.vlan?.q);
-
-      let cursor = entries.length;
-      while (cursor < total) {
-        const page = await this.passthrough(projectId, devId, {
-          method: 'get',
-          vlan: { table: 'q', para: { start: cursor, end: Math.min(cursor + 100, total) } },
-        });
-        const more = flattenTableEntries(page?.vlan?.q);
-        if (more.length === 0) break;
-        entries.push(...more);
-        cursor += more.length;
-      }
-
-      const seen = new Set();
-      for (const raw of entries) {
-        if (typeof raw !== 'string' || !raw.includes(';')) continue;
-        const [vname, vidStr, untagMask, tagMask] = raw.split(';');
-        const vid = Number(vidStr);
-        if (!Number.isInteger(vid) || seen.has(vid)) continue;
-        seen.add(vid);
-        const untaggedPorts = bitmaskToPortList(untagMask, portCount);
-        const taggedPorts = bitmaskToPortList(tagMask, portCount);
-        const memberPorts = [...new Set([...untaggedPorts, ...taggedPorts])].sort((a, b) => a - b);
-        vlans.push({
-          vid,
-          name: vname || (vid === 1 ? 'Default' : ''),
-          untaggedPorts,
-          taggedPorts,
-          memberPorts,
-          untaggedStr: formatPortArrToStr(untaggedPorts),
-          taggedStr: formatPortArrToStr(taggedPorts),
-          memberStr: formatPortArrToStr(memberPorts),
-        });
-      }
-      vlans.sort((a, b) => a.vid - b.vid);
-    }
-
-    return {
-      protocol: 'cloudSlp',
-      mode,
-      enabled,
-      portCount,
-      maxVlans: 32,
-      vlans,
-      pvids,
-    };
+  setPortRateLimits({ projectId, devId, ...request }) {
+    return this.switchOperations(projectId, devId).setPortRateLimits(request);
   }
 
-  async setVlanEnabled(projectId, devId, enabled) {
-    const mode = enabled ? '802.1q_vlan' : 'port_vlan';
-    await this.passthrough(projectId, devId, {
-      method: 'set',
-      vlan: { vlan_mode: { mode } },
-    });
-    return this.getVlanConfig(projectId, devId);
+  getVlanConfig(projectId, devId) {
+    return this.switchOperations(projectId, devId).getVlanConfig();
   }
 
-  async upsertVlan(
-    projectId,
-    devId,
-    { vid, name = '', untaggedPorts = [], taggedPorts = [], setPvidForUntagged = false, removeFromVlan1 = false }
-  ) {
-    const current = await this.getVlanConfig(projectId, devId);
-    if (!current.enabled) {
-      throw new Error('请先启用 802.1Q VLAN 后再配置 VLAN 条目');
-    }
-    const entry = normalizeVlanEntry({ vid, name, untaggedPorts, taggedPorts }, current.portCount);
-    if (entry.vid !== 1 && entry.memberPorts.length === 0) {
-      throw new Error('请至少选择一个 Untagged 或 Tagged 端口');
-    }
-
-    const exists = current.vlans.some((v) => v.vid === entry.vid);
-    const body = {
-      na: entry.name,
-      vid: String(entry.vid),
-      up: formatPortArrToStr(entry.untaggedPorts),
-      tp: formatPortArrToStr(entry.taggedPorts),
-    };
-
-    if (exists) {
-      await this.passthrough(projectId, devId, {
-        method: 'set',
-        vlan: { [`q_${entry.vid}`]: body },
-      });
-    } else {
-      await this.passthrough(projectId, devId, {
-        method: 'add',
-        vlan: { table: 'q', para: body },
-      });
-    }
-
-    // Determine which untagged ports need PVID updated (required before removing from VLAN 1 if PVID=1)
-    const pvidMap = {};
-    if (entry.vid !== 1 && entry.untaggedPorts.length > 0) {
-      for (const p of entry.untaggedPorts) {
-        const curPvid = Number(current.pvids?.[String(p)] ?? 1);
-        if (setPvidForUntagged || (removeFromVlan1 && curPvid === 1)) {
-          pvidMap[String(p)] = entry.vid;
-        }
-      }
-    } else if (setPvidForUntagged && entry.untaggedPorts.length > 0) {
-      for (const p of entry.untaggedPorts) pvidMap[String(p)] = entry.vid;
-    }
-
-    if (Object.keys(pvidMap).length > 0) {
-      await this.setPortPvids(projectId, devId, pvidMap);
-    }
-
-    // Automatically remove newly assigned untagged ports from default VLAN 1
-    if (removeFromVlan1 && entry.vid !== 1 && entry.untaggedPorts.length > 0) {
-      const vlan1 = current.vlans.find((v) => v.vid === 1);
-      if (vlan1) {
-        const removeSet = new Set(entry.untaggedPorts);
-        const nextV1Untag = (vlan1.untaggedPorts || []).filter((p) => !removeSet.has(p));
-        const nextV1Tag = (vlan1.taggedPorts || []).filter((p) => !removeSet.has(p));
-        const changed =
-          nextV1Untag.length !== (vlan1.untaggedPorts || []).length ||
-          nextV1Tag.length !== (vlan1.taggedPorts || []).length;
-        if (changed) {
-          await this.passthrough(projectId, devId, {
-            method: 'set',
-            vlan: {
-              q_1: {
-                na: vlan1.name || 'Default',
-                vid: '1',
-                up: formatPortArrToStr(nextV1Untag),
-                tp: formatPortArrToStr(nextV1Tag),
-              },
-            },
-          });
-        }
-      }
-    }
-
-    return this.getVlanConfig(projectId, devId);
+  setVlanEnabled(projectId, devId, enabled) {
+    return this.switchOperations(projectId, devId).setVlanEnabled(enabled);
   }
 
-  async deleteVlans(projectId, devId, vids) {
-    const filter = [
-      ...new Set(
-        (vids || [])
-          .map((v) => Number(v))
-          .filter((v) => Number.isInteger(v) && v >= 2 && v <= 4094)
-      ),
-    ].map((v) => ({ vid: String(v) }));
-    if (filter.length === 0) {
-      throw new Error('请选择要删除的 VLAN（默认 VLAN 1 不能删除）');
-    }
-    await this.passthrough(projectId, devId, {
-      method: 'delete',
-      vlan: { table: 'q', filter },
-    });
-    return this.getVlanConfig(projectId, devId);
+  upsertVlan(projectId, devId, entry) {
+    return this.switchOperations(projectId, devId).upsertVlan(entry);
   }
 
-  async setPortPvids(projectId, devId, pvidMap) {
-    const currentPorts = await this.getDevicePorts(projectId, devId, {
-      includeLiveStats: false,
-      includeComments: false,
-    });
-    const portMap = new Map(currentPorts.map((p) => [p.id, p]));
-    const groups = new Map();
-
-    for (const [portKey, vidVal] of Object.entries(pvidMap || {})) {
-      const portId = String(portKey).trim();
-      const current = portMap.get(portId);
-      if (!current) continue;
-      const vid = Number(vidVal);
-      if (!Number.isInteger(vid) || vid < 1 || vid > 4094) {
-        throw new Error(`端口 ${portId} 的 PVID 无效: ${vidVal}`);
-      }
-      const para = {
-        enable: current.enable,
-        sp_dp: current.spDp,
-        ingress_bandwidth: mbpsToHexKbps(current.ingressMbps),
-        egress_bandwidth: mbpsToHexKbps(current.egressMbps),
-        pvid: String(vid),
-      };
-      if (current.poeState && current.poeState !== 'nonsupport') {
-        para.poe_state = current.poeState;
-        para.poe_limit = Math.round((current.poeLimit || 0) * 10);
-      }
-      const key = JSON.stringify(para);
-      if (!groups.has(key)) groups.set(key, { para, portIds: [] });
-      groups.get(key).portIds.push(portId);
-    }
-
-    for (const { para, portIds } of groups.values()) {
-      await this.passthrough(projectId, devId, {
-        method: 'set',
-        port: {
-          table: 'pl',
-          filter: [{ id: formatPortArrToStr(portIds) }],
-          para,
-        },
-      });
-    }
-    return this.getVlanConfig(projectId, devId);
+  deleteVlans(projectId, devId, vids) {
+    return this.switchOperations(projectId, devId).deleteVlans(vids);
   }
 
-  async applyVlanSnapshot(projectId, devId, snapshot, { overwriteExtra = true } = {}) {
-    let current = await this.getVlanConfig(projectId, devId);
-    const plan = buildSafeVlanCopyPlan(snapshot, current.portCount);
-    const steps = [];
+  setPortPvids(projectId, devId, pvidMap) {
+    return this.switchOperations(projectId, devId).setPortPvids(pvidMap);
+  }
 
-    if (!plan.enabled) {
-      if (current.enabled) {
-        current = await this.setVlanEnabled(projectId, devId, false);
-        steps.push('已关闭 802.1Q VLAN');
-      } else {
-        steps.push('802.1Q VLAN 已处于关闭状态');
-      }
-      return { vlan: current, warnings: plan.warnings, steps };
-    }
-
-    if (!current.enabled) {
-      current = await this.setVlanEnabled(projectId, devId, true);
-      steps.push('已开启 802.1Q VLAN');
-    }
-
-    for (const v of plan.nonDefaultVlans) {
-      await this.upsertVlan(projectId, devId, v);
-    }
-    if (plan.nonDefaultVlans.length > 0) {
-      steps.push(`已写入 ${plan.nonDefaultVlans.length} 个自定义 VLAN`);
-    }
-
-    if (Object.keys(plan.pvids).length > 0) {
-      await this.setPortPvids(projectId, devId, plan.pvids);
-      steps.push(`已同步 ${Object.keys(plan.pvids).length} 个端口的 PVID`);
-    }
-
-    if (plan.defaultVlan) {
-      await this.upsertVlan(projectId, devId, plan.defaultVlan);
-      steps.push('已更新默认 VLAN 1 成员端口');
-    }
-
-    if (overwriteExtra) {
-      const targetVids = new Set([1, ...plan.nonDefaultVlans.map((v) => v.vid)]);
-      const afterState = await this.getVlanConfig(projectId, devId);
-      const extraVids = afterState.vlans
-        .map((v) => v.vid)
-        .filter((vid) => vid !== 1 && !targetVids.has(vid));
-      if (extraVids.length > 0) {
-        await this.deleteVlans(projectId, devId, extraVids);
-        steps.push(`已清理多余 VLAN: ${extraVids.join(', ')}`);
-      }
-    }
-
-    const finalVlan = await this.getVlanConfig(projectId, devId);
-    return { vlan: finalVlan, warnings: plan.warnings, steps };
+  applyVlanSnapshot(projectId, devId, snapshot, options) {
+    return this.switchOperations(projectId, devId).applyVlanSnapshot(snapshot, options);
   }
 }

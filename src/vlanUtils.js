@@ -272,3 +272,56 @@ export function buildSafeVlanCopyPlan(snapshot, targetPortCount) {
     warnings,
   };
 }
+
+export async function applyVlanSnapshot(driver, snapshot, { overwriteExtra = true } = {}) {
+  let current = await driver.getVlanConfig();
+  const plan = buildSafeVlanCopyPlan(snapshot, current.portCount);
+  const steps = [];
+
+  if (!plan.enabled) {
+    if (current.enabled) {
+      current = await driver.setVlanEnabled(false);
+      steps.push('已关闭 802.1Q VLAN');
+    } else {
+      steps.push('802.1Q VLAN 已处于关闭状态');
+    }
+    return { vlan: current, warnings: plan.warnings, steps };
+  }
+
+  if (!current.enabled) {
+    current = await driver.setVlanEnabled(true);
+    steps.push('已开启 802.1Q VLAN');
+  }
+
+  for (const v of plan.nonDefaultVlans) {
+    await driver.upsertVlan(v);
+  }
+  if (plan.nonDefaultVlans.length > 0) {
+    steps.push(`已写入 ${plan.nonDefaultVlans.length} 个自定义 VLAN`);
+  }
+
+  if (Object.keys(plan.pvids).length > 0) {
+    await driver.setPortPvids(plan.pvids);
+    steps.push(`已同步 ${Object.keys(plan.pvids).length} 个端口的 PVID`);
+  }
+
+  if (plan.defaultVlan) {
+    await driver.upsertVlan(plan.defaultVlan);
+    steps.push('已更新默认 VLAN 1 成员端口');
+  }
+
+  if (overwriteExtra) {
+    const targetVids = new Set([1, ...plan.nonDefaultVlans.map((v) => v.vid)]);
+    const afterState = await driver.getVlanConfig();
+    const extraVids = afterState.vlans
+      .map((v) => v.vid)
+      .filter((vid) => vid !== 1 && !targetVids.has(vid));
+    if (extraVids.length > 0) {
+      await driver.deleteVlans(extraVids);
+      steps.push(`已清理多余 VLAN: ${extraVids.join(', ')}`);
+    }
+  }
+
+  const finalVlan = await driver.getVlanConfig();
+  return { vlan: finalVlan, warnings: plan.warnings, steps };
+}

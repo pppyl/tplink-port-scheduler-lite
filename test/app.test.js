@@ -1,0 +1,123 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../src/app.js';
+import { Store } from '../src/store.js';
+import { createNetwork } from '../src/network.js';
+import { LocalSwitchManager } from '../src/drivers/index.js';
+import { SlpLocalSwitchClient } from '../src/drivers/slpLocalDriver.js';
+
+async function fixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tplink-api-'));
+  const store = new Store(path.join(dir, 'store.json'));
+  const driver = new SlpLocalSwitchClient({ host: 'mock.invalid' });
+  const writes = [];
+  driver.ds = async (body) => {
+    if (body.method === 'get' && body.port) return { port: { pl: ['1;1;0;0;0;19000;0;0', '2;1;0;0;0;0;0;0'] } };
+    if (body.method === 'get' && body.vlan?.name) return { vlan: { vlan_mode: { mode: '802.1q_vlan' } } };
+    if (body.method === 'get' && body.vlan?.table) return { vlan: { q: ['Default;1;3;0'] } };
+    writes.push(body);
+    return {};
+  };
+  const client = { listDevices: async () => [], clearSession() {} };
+  const localSwitchManager = { getClient: async () => driver, invalidate() {} };
+  const network = createNetwork(store, {}, () => []);
+  const app = createApp({ store, client, localSwitchManager, network, legacyStorePath: path.join(dir, 'old.json') });
+  const server = http.createServer(app.handleHttpRequest);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { force: true, recursive: true });
+  });
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const api = async (route, method = 'GET', body = undefined, status = 200) => {
+    const response = await fetch(url + '/api/' + route, {
+      method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const data = await response.json();
+    assert.equal(response.status, status, route + ': ' + (data.error || response.status));
+    return data;
+  };
+  return { store, writes, url, api };
+}
+
+test('HTTP API and scheduler use the same SLP write units with local device data', async (t) => {
+  const { api, url, writes, store } = await fixture(t);
+  for (const file of ['/', '/app.js', '/rateLimits.js', '/display.js', '/speedChart.js']) {
+    const response = await fetch(url + file);
+    assert.equal(response.status, 200);
+    await response.text();
+  }
+  const status = await api('status');
+  assert.equal(status.kbpsPerMbps, 1024);
+  assert.equal(status.schedulerRunning, false);
+  const { switch: sw } = await api('local-switches', 'POST', {
+    host: 'mock.invalid', skipVerify: true, name: 'Test',
+  }, 201);
+  const device = 'devices/' + encodeURIComponent(sw.deviceIndex);
+  await api(device + '/ports/1/comment', 'PUT', { comment: 'desk' });
+  const { ports } = await api(device + '/ports');
+  assert.equal(ports[0].ingressMbps, 100);
+  assert.equal(ports[0].comment, 'desk');
+  assert.equal(store.getLocalSwitch(sw.id).portCount, 2);
+  const body = { ports: ['1'], ingress: { mode: 'limit', mbps: 100 } };
+  await api(device + '/ports/apply', 'POST', body);
+  assert.equal(writes[0].port.para.ingress_bandwidth, '19000');
+  const { policy } = await api('policies', 'POST', {
+    ...body, deviceIndex: sw.deviceIndex, name: 'test', triggerTime: '12:00',
+  }, 201);
+  await api('policies/' + policy.id, 'PUT', { ingress: { mode: 'limit', mbps: 6 } });
+  await api('policies/' + policy.id + '/run', 'POST');
+  assert.equal(writes[1].port.para.ingress_bandwidth, '1800');
+  assert.equal((await api('logs')).logs.length, 2);
+  const { vlan } = await api(device + '/vlan');
+  assert.deepEqual(vlan.vlans[0].untaggedPorts, [1, 2]);
+  await api(device + '/vlan/pvid', 'PUT', { ports: [1], pvid: 1 });
+  assert.equal(writes[2].port.para.ingress_bandwidth, '19000');
+  await api('local-switches/' + sw.id, 'DELETE');
+  assert.deepEqual(store.getPortComments(sw.deviceIndex), {});
+  assert.equal(store.getPolicy(policy.id).enabled, false);
+});
+
+test('invalid writes are rejected before dispatch and malformed JSON gets a useful error', async (t) => {
+  const { api, store, writes } = await fixture(t);
+  const sw = store.addLocalSwitch({ host: 'mock.invalid' });
+  const device = 'devices/' + encodeURIComponent(sw.deviceIndex);
+  await api('policies', 'POST', null, 400);
+  await api('policies', 'POST', { name: 'test', deviceIndex: sw.deviceIndex, ports: [0] }, 400);
+  await api(device + '/ports/apply', 'POST', { ports: [1], ingress: { mode: 'limit', mbps: '' } }, 400);
+  await api(device + '/vlan/mode', 'PUT', { enabled: 'false' }, 400);
+  await api(device + '/vlan', 'DELETE', { vids: [1, 2] }, 400);
+  await api(device + '/vlan/pvid', 'PUT', { pvids: {} }, 400);
+  await api(device + '/vlan', 'POST', { vid: 2, taggedPorts: [1], untaggedPorts: [1] }, 400);
+  assert.equal(writes.length, 0);
+  assert.equal(store.logCount, 0);
+  assert.equal((await api('status')).stats.localSwitches, 1);
+});
+
+test('settings preserve the bound port until restart and report actual environment overrides', async (t) => {
+  const { api, store } = await fixture(t);
+  const { network } = await api('network-config', 'PUT', { port: 4820, lanAccessEnabled: false });
+  assert.equal(network.activePort, 3780);
+  assert.equal(network.savedPort, 4820);
+  assert.equal(network.restartRequired, true);
+  const runtime = createNetwork(store, { HOST: '::1', PORT: '99999' }, () => []);
+  assert.equal(runtime.url, 'http://[::1]:4820');
+  assert.equal(runtime.buildNetworkConfigPayload().portViaEnv, false);
+});
+
+test('concurrent device lookups share a pending client and retry after construction failure', async () => {
+  const manager = new LocalSwitchManager(() => ({ host: 'mock.invalid' }));
+  let attempts = 0;
+  manager.createClientForConfig = async () => {
+    if (++attempts === 1) throw new Error('unavailable');
+    return { client: {} };
+  };
+  await assert.rejects(manager.getClient('a'), /unavailable/);
+  const [a, b] = await Promise.all([manager.getClient('a'), manager.getClient('a')]);
+  assert.equal(a, b);
+  assert.equal(attempts, 2);
+});

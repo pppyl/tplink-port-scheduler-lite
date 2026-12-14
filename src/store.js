@@ -2,6 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { KBPS_PER_MBPS } from '../public/rateLimits.js';
+import { migrateRateUnits } from './rateMigration.js';
+import { normalizePolicyInput } from './policy.js';
+
+export { normalizeRateConfig } from '../public/rateLimits.js';
+export { isLocalDeviceIndex, extractLocalSwitchId } from './policy.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '../data');
@@ -33,6 +39,7 @@ function normalizeIpList(list) {
 
 function createDefaultStore() {
   return {
+    kbpsPerMbps: KBPS_PER_MBPS,
     config: {
       username: process.env.TPLINK_USERNAME || '',
       password: process.env.TPLINK_PASSWORD || '',
@@ -61,15 +68,6 @@ function createDefaultStore() {
     policies: [],
     logs: [],
   };
-}
-
-export function isLocalDeviceIndex(deviceIndex) {
-  return String(deviceIndex || '').startsWith('local:');
-}
-
-export function extractLocalSwitchId(deviceIndex) {
-  const s = String(deviceIndex || '');
-  return s.startsWith('local:') ? s.slice(6) : '';
 }
 
 function normalizeHost(host) {
@@ -104,20 +102,32 @@ function toPublicLocalDevice(sw) {
 }
 
 export class Store {
-  constructor() {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  constructor(filePath = STORE_PATH) {
+    this.filePath = path.resolve(filePath);
+    this.migrationPending = false;
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     this.data = this._load();
   }
 
   _load() {
-    if (!fs.existsSync(STORE_PATH)) {
+    if (!fs.existsSync(this.filePath)) {
       const initial = createDefaultStore();
       this._writeSync(initial);
       return initial;
     }
     try {
-      const raw = fs.readFileSync(STORE_PATH, 'utf8');
-      const parsed = JSON.parse(raw);
+      const raw = fs.readFileSync(this.filePath, 'utf8');
+      const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('配置文件根节点必须是对象');
+      }
+      for (const field of ['localSwitches', 'policies', 'logs']) {
+        if (field in parsed && !Array.isArray(parsed[field])) throw new Error(field + ' 必须为数组');
+      }
+      if (parsed.devicesCache?.devices !== undefined && !Array.isArray(parsed.devicesCache.devices)) {
+        throw new Error('设备缓存格式无效');
+      }
+      this.migrationPending = migrateRateUnits(parsed);
       const defaults = createDefaultStore();
       const webAuthMerged = { ...defaults.webAuth, ...(parsed.webAuth || {}) };
       if (!webAuthMerged.sessionSecret) {
@@ -128,7 +138,8 @@ export class Store {
       mergedConfig.port = Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 3780;
       mergedConfig.lanAccessEnabled = mergedConfig.lanAccessEnabled !== false;
       mergedConfig.disabledLanIps = normalizeIpList(mergedConfig.disabledLanIps);
-      return {
+      const loaded = {
+        ...parsed,
         config: mergedConfig,
         webAuth: webAuthMerged,
         devicesCache: { ...defaults.devicesCache, ...(parsed.devicesCache || {}) },
@@ -138,20 +149,39 @@ export class Store {
         policies: Array.isArray(parsed.policies) ? parsed.policies : [],
         logs: Array.isArray(parsed.logs) ? parsed.logs : [],
       };
+      this.committed = JSON.stringify(loaded);
+      return loaded;
     } catch (err) {
-      console.error('[Store] 读取 store.json 失败，使用默认配置:', err.message);
-      return createDefaultStore();
+      throw new Error('读取 ' + this.filePath + ' 失败，已保留原文件。请检查格式或从备份恢复。', { cause: err });
     }
   }
 
   _writeSync(data) {
-    const tmpPath = `${STORE_PATH}.${process.pid}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-    fs.renameSync(tmpPath, STORE_PATH);
+    const tmpPath = `${this.filePath}.${process.pid}.tmp`;
+    const text = JSON.stringify(data, null, 2);
+    try {
+      if (this.migrationPending) {
+        const backup = `${this.filePath}.before-1024-${Date.now()}.bak`;
+        fs.copyFileSync(this.filePath, backup, fs.constants.COPYFILE_EXCL);
+      }
+      fs.writeFileSync(tmpPath, text, { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmpPath, this.filePath);
+      this.committed = text;
+      this.migrationPending = false;
+    } catch (err) {
+      try { fs.unlinkSync(tmpPath); } catch { /* No temporary file or still locked. */ }
+      throw err;
+    }
   }
 
   save() {
-    this._writeSync(this.data);
+    try {
+      this._writeSync(this.data);
+    } catch (cause) {
+      // Each mutation is synchronous. Restore the last committed state on write failure.
+      this.data = JSON.parse(this.committed);
+      throw Object.assign(new Error('数据保存失败，请检查磁盘空间和目录权限', { cause }), { statusCode: 500 });
+    }
   }
 
   getConfig() {
@@ -314,6 +344,9 @@ export class Store {
       }
       next.disabledLanIps = normalizeIpList(patch.disabledLanIps);
     }
+    if (next.username !== this.data.config.username || next.accountType !== this.data.config.accountType) {
+      this.data.devicesCache = { updatedAt: null, devices: [] };
+    }
     this.data.config = next;
     this.save();
     return this.getPublicConfig();
@@ -456,6 +489,14 @@ export class Store {
     const before = (this.data.localSwitches || []).length;
     this.data.localSwitches = (this.data.localSwitches || []).filter((s) => s.id !== id);
     if (this.data.localSwitches.length === before) return false;
+    const deviceIndex = 'local:' + id;
+    delete this.data.portComments[deviceIndex];
+    for (const policy of this.data.policies) {
+      if (policy.deviceIndex === deviceIndex) {
+        policy.enabled = false;
+        policy.updatedAt = new Date().toISOString();
+      }
+    }
     this.data.legacyImportCompleted = true;
     this.save();
     return true;
@@ -531,10 +572,18 @@ export class Store {
       })
       .sort((a, b) => {
         if (a.triggerTime !== b.triggerTime) {
-          return a.triggerTime.localeCompare(b.triggerTime);
+          return String(a.triggerTime).localeCompare(String(b.triggerTime));
         }
         return (a.createdAt || '').localeCompare(b.createdAt || '');
       });
+  }
+
+  // Poll only schedule fields. Device names and display sorting are for API reads.
+  duePolicyIds({ minuteKey, hhmm, dayOfWeek }) {
+    return this.data.policies
+      .filter((p) => p.enabled && p.triggerTime === hhmm && p.lastTriggeredKey !== minuteKey
+        && Array.isArray(p.daysOfWeek) && p.daysOfWeek.includes(dayOfWeek))
+      .map((p) => p.id);
   }
 
   getPolicy(id) {
@@ -569,6 +618,7 @@ export class Store {
       ...existing,
       ...normalized,
       id: existing.id,
+      revision: (existing.revision ?? 0) + 1,
       createdAt: existing.createdAt,
       updatedAt: new Date().toISOString(),
     };
@@ -596,6 +646,7 @@ export class Store {
     const idx = this.data.policies.findIndex((p) => p.id === id);
     if (idx === -1) return null;
     this.data.policies[idx].enabled = Boolean(enabled);
+    this.data.policies[idx].revision = (this.data.policies[idx].revision ?? 0) + 1;
     this.data.policies[idx].updatedAt = new Date().toISOString();
     this.save();
     return this.data.policies[idx];
@@ -629,6 +680,16 @@ export class Store {
     return true;
   }
 
+  get logCount() {
+    return this.data.logs.length;
+  }
+
+  recordPolicyRun(policyId, patch, entry) {
+    const policy = this.data.policies.find((item) => item.id === policyId);
+    if (policy) Object.assign(policy, patch);
+    return this.addLog(entry);
+  }
+
   addLog(entry) {
     const record = {
       id: crypto.randomUUID(),
@@ -658,81 +719,4 @@ export class Store {
     this.data.logs = [];
     this.save();
   }
-}
-
-export function normalizeRateConfig(cfg, fallbackMode = 'keep') {
-  const mode = ['limit', 'unlimited', 'keep'].includes(cfg?.mode) ? cfg.mode : fallbackMode;
-  if (mode === 'unlimited') {
-    return { mode: 'unlimited', mbps: 0 };
-  }
-  if (mode === 'keep') {
-    return { mode: 'keep', mbps: 0 };
-  }
-  const num = Number(cfg?.mbps);
-  if (!Number.isFinite(num) || num < 0) {
-    throw new Error('限速值必须为大于等于 0 的数字');
-  }
-  if (num === 0) {
-    return { mode: 'unlimited', mbps: 0 };
-  }
-  if (num > 10000) {
-    throw new Error('限速值不能超过 10000 Mb/s');
-  }
-  return { mode: 'limit', mbps: Number(num.toFixed(3)) };
-}
-
-function normalizePolicyInput(input, existing = null) {
-  const name = String(input.name ?? existing?.name ?? '').trim();
-  if (!name) throw new Error('策略名称不能为空');
-
-  const deviceIndex = String(input.deviceIndex ?? existing?.deviceIndex ?? '').trim();
-  const isLocal = isLocalDeviceIndex(deviceIndex);
-  const projectId = isLocal
-    ? 'local'
-    : String(input.projectId ?? existing?.projectId ?? '').trim();
-  const deviceName = String(input.deviceName ?? existing?.deviceName ?? deviceIndex).trim();
-  if (!deviceIndex || (!isLocal && !projectId)) {
-    throw new Error('请选择目标设备');
-  }
-
-  const rawPorts = Array.isArray(input.ports) ? input.ports : existing?.ports || [];
-  const ports = [...new Set(rawPorts.map((p) => String(p).trim()).filter((p) => /^\d+$/.test(p)))]
-    .sort((a, b) => Number(a) - Number(b));
-  if (ports.length === 0) {
-    throw new Error('请至少选择一个目标端口');
-  }
-
-  const triggerTime = String(input.triggerTime ?? existing?.triggerTime ?? '').trim();
-  if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(triggerTime)) {
-    throw new Error('触发时间格式必须为 HH:mm (例如 19:00)');
-  }
-
-  let daysOfWeek = Array.isArray(input.daysOfWeek)
-    ? input.daysOfWeek.map((d) => Number(d)).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
-    : existing?.daysOfWeek || [0, 1, 2, 3, 4, 5, 6];
-  daysOfWeek = [...new Set(daysOfWeek)].sort((a, b) => a - b);
-  if (daysOfWeek.length === 0) {
-    throw new Error('请至少选择一个生效星期（默认每天）');
-  }
-
-  const ingress = normalizeRateConfig(input.ingress ?? existing?.ingress, 'keep');
-  const egress = normalizeRateConfig(input.egress ?? existing?.egress, 'keep');
-  if (ingress.mode === 'keep' && egress.mode === 'keep') {
-    throw new Error('入口限速和出口限速不能同时为“保持不变”');
-  }
-
-  return {
-    name,
-    enabled: input.enabled !== undefined ? Boolean(input.enabled) : (existing?.enabled ?? true),
-    source: isLocal ? 'local' : 'cloud',
-    projectId,
-    deviceIndex,
-    deviceName,
-    ports,
-    triggerTime,
-    daysOfWeek,
-    ingress,
-    egress,
-    note: String(input.note ?? existing?.note ?? '').trim(),
-  };
 }
