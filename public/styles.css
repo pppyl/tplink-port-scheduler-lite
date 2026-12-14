@@ -821,84 +821,75 @@ body {
   color: #64748b;
 }
 
-.port-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 4px;
-}
-
-.rate-pair {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.rate-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-}
-
-.rate-dir {
-  color: var(--text-muted);
-  width: 28px;
-  flex-shrink: 0;
-}
-
 .btn-policy-merge {
   padding-left: 0;
-  white-space: nowrap;
-}
-
-.policy-rate-groups {
-  display: grid;
-  grid-template-columns: minmax(100px, 1fr) max-content max-content;
-  align-items: center;
-  gap: 5px 8px;
-  color: var(--text-muted);
-}
-
-.policy-rate-groups .rate-line {
-  gap: 4px;
-  white-space: nowrap;
-}
-
-.policy-rate-group {
-  display: grid;
-  grid-template-columns: subgrid;
-  grid-column: 1 / -1;
-  align-items: center;
-}
-
-.policy-rate-group .pill-port {
   white-space: normal;
-  width: fit-content;
-  border-radius: 7px;
-}
-
-.policy-rate-groups details {
-  grid-column: 1 / -1;
-}
-
-.policy-rate-groups summary {
-  font-size: 12px;
-  color: var(--primary);
-  cursor: pointer;
-}
-
-.policy-rate-groups details .policy-rate-group {
-  grid-template-columns: minmax(100px, 1fr) max-content max-content;
-  gap: 8px;
-  margin-top: 5px;
+  text-align: left;
 }
 
 #view-policies .table-card {
   container-type: inline-size;
 }
 
+.policy-table {
+  table-layout: fixed;
+  --rate-width: clamp(206px, 22cqw, 340px);
+  --cell-pad: 14px;
+}
+
+.policy-table th.policy-time { width: 110px; }
+.policy-table th.policy-name { width: 90px; }
+.policy-table th.policy-rate-heading { width: var(--rate-width); }
+.policy-table th.policy-next { width: 170px; }
+.policy-table th.policy-status { width: 72px; }
+.policy-table th.policy-actions { width: 225px; text-align: right; }
+.policy-table :is(th, td) { padding-inline: var(--cell-pad); overflow-wrap: anywhere; }
+
+/* These two logical columns share a cell so wrapped port groups stay aligned
+   with their own ingress and egress, without measuring row heights in JS. */
+.policy-target-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) calc(var(--rate-width) - 2 * var(--cell-pad));
+  column-gap: calc(2 * var(--cell-pad));
+  align-items: center;
+}
+
+.policy-device { font-weight: 500; }
+.policy-rate-group { margin-top: 4px; }
+.policy-rate-group + .policy-rate-group {
+  border-top: 1px dashed var(--border);
+  padding-top: 4px;
+}
+.policy-rate-group:hover { background: var(--primary-soft); border-radius: 6px; }
+.port-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+
+.policy-rates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: center;
+  justify-items: start;
+}
+
+.policy-rates .pill { max-width: 100%; white-space: normal; border-radius: 12px; }
+.rate-head { color: var(--text-muted); font-size: 12px; }
+
+@container (max-width: 1250px) {
+  .policy-table { --cell-pad: 8px; }
+  .policy-table th.policy-time { width: 70px; }
+  .policy-table th.policy-name { width: 76px; }
+  .policy-table th.policy-next { width: 136px; }
+  .policy-table th.policy-status { width: 54px; }
+  .policy-table th.policy-actions { width: 134px; }
+}
+
+@container (max-width: 1030px) {
+  .policy-table { --cell-pad: 6px; }
+  .policy-targets .pill { padding-inline: 5px; }
+}
+
 @container (max-width: 930px) {
+  .policy-table { --rate-width: clamp(152px, 40cqw, 260px); --cell-pad: 4px; }
   #view-policies .data-table, #policies-tbody { display: block; }
   #view-policies thead { display: none; }
   #view-policies .empty-cell { display: block; }
@@ -907,8 +898,7 @@ body {
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas:
       "time name status"
-      "device device device"
-      "rates rates rates"
+      "targets targets targets"
       "next actions actions";
     gap: 10px 18px;
     padding: 14px;
@@ -919,10 +909,7 @@ body {
   .policy-time { grid-area: time; }
   .policy-name { grid-area: name; }
   .policy-status { grid-area: status; }
-  .policy-device { grid-area: device; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .policy-device .port-tags { margin: 0; }
-  .policy-rates { grid-area: rates; }
-  .policy-rates .rate-pair { flex-direction: row; gap: 20px; flex-wrap: wrap; }
+  .policy-targets { grid-area: targets; }
   .policy-next { grid-area: next; }
   .policy-actions { grid-area: actions; }
 }
@@ -931,19 +918,12 @@ body {
   .policy-row {
     grid-template-areas:
       "time name status"
-      "device device device"
-      "rates rates rates"
+      "targets targets targets"
       "next next next"
       "actions actions actions";
     padding: 12px;
   }
   .policy-next { display: flex; flex-wrap: wrap; gap: 4px 10px; }
-  .policy-rate-groups, .policy-rate-groups details .policy-rate-group {
-    grid-template-columns: minmax(0, 1fr) max-content max-content;
-    column-gap: 5px;
-  }
-  .policy-rate-groups .pill { padding: 2px 5px; white-space: normal; }
-  .policy-rate-groups .rate-line { max-width: 105px; }
 }
 
 .row-actions {

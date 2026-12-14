@@ -47,7 +47,7 @@ async function fixture(t) {
 
 test('HTTP API and scheduler use the same SLP write units with local device data', async (t) => {
   const { api, url, writes, store } = await fixture(t);
-  for (const file of ['/', '/app.js', '/rateLimits.js', '/policyRates.js', '/ports.js', '/rateControls.js', '/display.js', '/speedChart.js']) {
+  for (const file of ['/', '/app.js', '/rateLimits.js', '/policyRates.js', '/policyDisplay.js', '/ports.js', '/rateControls.js', '/display.js', '/speedChart.js']) {
     const response = await fetch(url + file);
     assert.equal(response.status, 200);
     await response.text();

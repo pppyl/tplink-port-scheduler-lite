@@ -1,7 +1,8 @@
 import { escHtml, formatThroughput, orderPortsPhysical } from './display.js';
 import { renderSpeedChart, formatChartVal } from './speedChart.js';
 import { KBPS_PER_MBPS } from './rateLimits.js';
-import { describePortRates, groupPortRates } from './policyRates.js';
+import { describePortRates } from './policyRates.js';
+import { renderPolicyTargets } from './policyDisplay.js';
 import { formatPortArrToStr } from './ports.js';
 import { bindSegmentedControls, createPolicyRateEditor, getRateControl, setRateControl } from './rateControls.js';
 
@@ -125,34 +126,6 @@ function formatDays(days) {
   if (sorted.join(',') === '0,6') return '周末 (周六、周日)';
   const order = [1, 2, 3, 4, 5, 6, 0];
   return order.filter((d) => days.includes(d)).map((d) => DAY_LABELS[d]).join('、');
-}
-
-function renderRatePill(cfg) {
-  if (!cfg || cfg.mode === 'keep') {
-    return '<span class="pill pill-keep">保持不变</span>';
-  }
-  if (cfg.mode === 'unlimited' || Number(cfg.mbps) === 0) {
-    return '<span class="pill pill-unlimited">不限速</span>';
-  }
-  return `<span class="pill pill-limit">${escHtml(cfg.mbps)} Mbps</span>`;
-}
-
-function renderPolicyRates(policy) {
-  if (!policy.portRates) {
-    return `<div class="rate-pair">
-      <div class="rate-line"><span class="rate-dir">入口</span>${renderRatePill(policy.ingress)}</div>
-      <div class="rate-line"><span class="rate-dir">出口</span>${renderRatePill(policy.egress)}</div>
-    </div>`;
-  }
-  const groups = groupPortRates(policy);
-  const rows = groups.map(({ ports, ingress, egress }) => `<div class="policy-rate-group">
-    <span class="pill pill-port">端口 ${formatPortArrToStr(ports, '、')}</span>
-    <span class="rate-line">入口 ${renderRatePill(ingress)}</span>
-    <span class="rate-line">出口 ${renderRatePill(egress)}</span>
-  </div>`);
-  const extra = rows.length > 4
-    ? `<details><summary>其余 ${rows.length - 4} 组限速</summary>${rows.slice(4).join('')}</details>` : '';
-  return `<div class="policy-rate-groups">${rows.slice(0, 4).join('')}${extra}</div>`;
 }
 
 function showWebAuthScreen(mode = 'unlock') {
@@ -1080,9 +1053,6 @@ function renderPolicies() {
       const mergeButton = p.mergeSources?.every(({ id }) => visible.has(id))
         ? `<button class="link-btn btn-policy-merge" data-id="${escHtml(p.id)}"
             title="预览并合并同一设备、同一时间的同名策略">合并 ${p.mergeSources.length} 条策略</button>` : '';
-      const portBadges = p.portRates ? `<span class="muted">${p.ports.length} 个端口</span>` : p.ports
-        .map((pid) => `<span class="pill pill-port">端口${escHtml(pid)}</span>`)
-        .join('');
       const lastStatusHtml = p.lastRunAt
         ? `<div class="${p.lastRunStatus === 'success' ? '' : 'error-text'}" style="font-size:12px;">${p.lastRunStatus === 'success' ? '✓' : '✕'} ${formatTimeShort(p.lastRunAt)}</div>`
         : '<div class="muted">尚未执行过</div>';
@@ -1100,11 +1070,7 @@ function renderPolicies() {
             ${p.note ? `<div class="muted">${escHtml(p.note)}</div>` : ''}
             ${mergeButton}
           </td>
-          <td class="policy-device">
-            <div style="font-weight:500;">${escHtml(liveDeviceName)}</div>
-            <div class="port-tags">${portBadges}</div>
-          </td>
-          <td class="policy-rates">${renderPolicyRates(p)}</td>
+          <td class="policy-targets" colspan="2">${renderPolicyTargets(p, liveDeviceName)}</td>
           <td class="policy-next">
             ${lastStatusHtml}
             ${nextHtml}

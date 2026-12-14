@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TP-LINK 交换机统一控制台（商云 + 本地直连）</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M6 12h20v9H6z' fill='white'/%3E%3Cpath stroke='%232563eb' stroke-width='3' d='M10 15v4m6-4v4m6-4v4'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/styles.css?v=16" />
+  <link rel="stylesheet" href="/styles.css?v=17" />
 </head>
 <body>
   <!-- Website Access Password Gate (Password-Only, No Username) -->
@@ -247,16 +247,16 @@
         <!-- Policies Table -->
         <div class="card table-card">
           <div class="table-wrap">
-            <table class="data-table">
+            <table class="data-table policy-table">
               <thead>
                 <tr>
-                  <th style="width: 110px;">触发时间</th>
-                  <th>策略名称</th>
+                  <th class="policy-time">触发时间</th>
+                  <th class="policy-name">策略名称</th>
                   <th>目标设备与端口</th>
-                  <th>限速目标 (入口 / 出口)</th>
-                  <th style="width: 170px;">最近执行 / 下次触发</th>
-                  <th style="width: 72px;">状态</th>
-                  <th style="width: 225px; text-align: right;">操作</th>
+                  <th class="policy-rate-heading">限速目标 (入口 / 出口)</th>
+                  <th class="policy-next">最近执行 / 下次触发</th>
+                  <th class="policy-status">状态</th>
+                  <th class="policy-actions">操作</th>
                 </tr>
               </thead>
               <tbody id="policies-tbody">
@@ -1044,6 +1044,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script type="module" src="/app.js?v=16"></script>
+  <script type="module" src="/app.js?v=17"></script>
 </body>
 </html>
