@@ -5,9 +5,17 @@ import crypto from 'node:crypto';
 const WEB_AUTH_COOKIE = 'tplink_web_auth';
 const WEB_AUTH_TTL_SEC = 30 * 24 * 3600; // 30 days
 
-function getClientIp(req) {
-  const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-  return xff || req.socket?.remoteAddress || 'unknown';
+function retryInfo(retryAfterMs) {
+  return { retryAfterMs, retryAfterSec: Math.ceil(retryAfterMs / 1000) };
+}
+
+function sendLoginWait(res, retryAfterMs, blocked) {
+  const info = retryInfo(retryAfterMs);
+  const reason = blocked ? '登录等待中' : '访问密码错误';
+  return sendJson(res, blocked ? 429 : 401, {
+    error: `${reason}，请在 ${info.retryAfterSec} 秒后重试`,
+    ...info,
+  }, { 'Retry-After': String(info.retryAfterSec) });
 }
 
 function parseCookies(req) {
@@ -73,7 +81,7 @@ function isWebAuthenticated(req, store) {
   return verifyWebSessionToken(token, store.getWebAuthSecret());
 }
 
-export async function webAuth({ req, res, method, pathname }, { store, loginAttemptMap }) {
+export async function webAuth({ req, res, method, pathname }, { store }) {
   // ---------- Public Website Access Auth Routes ----------
   if (method === 'GET' && pathname === '/api/web-auth/status') {
     const wa = store.getWebAuthState();
@@ -82,6 +90,7 @@ export async function webAuth({ req, res, method, pathname }, { store, loginAtte
       ...wa,
       authenticated,
       locked: wa.enabled && !authenticated,
+      ...retryInfo(authenticated ? 0 : store.webLoginWaitMs()),
     });
   }
 
@@ -107,30 +116,15 @@ export async function webAuth({ req, res, method, pathname }, { store, loginAtte
   }
 
   if (method === 'POST' && pathname === '/api/web-auth/login') {
+    const wait = store.webLoginWaitMs();
+    if (wait > 0 && store.getWebAuthState().enabled) return sendLoginWait(res, wait, true);
+    const body = await readJsonBody(req);
     const wa = store.getWebAuthState();
     if (!wa.enabled) {
       return sendJson(res, 200, { ok: true, webAuth: { ...wa, authenticated: true, locked: false } });
     }
-    const ip = getClientIp(req);
-    const rec = loginAttemptMap.get(ip) || { fails: 0, lockedUntil: 0 };
-    if (rec.lockedUntil > Date.now()) {
-      const waitSec = Math.ceil((rec.lockedUntil - Date.now()) / 1000);
-      return sendJson(res, 429, { error: `密码错误次数过多，请 ${waitSec} 秒后再试` });
-    }
-
-    const body = await readJsonBody(req);
-    const ok = store.verifyWebPassword(body.password);
-    if (!ok) {
-      rec.fails += 1;
-      if (rec.fails >= 5) {
-        rec.lockedUntil = Date.now() + 30 * 1000;
-        rec.fails = 0;
-      }
-      loginAttemptMap.set(ip, rec);
-      return sendJson(res, 401, { error: '访问密码错误，请重试' });
-    }
-
-    loginAttemptMap.delete(ip);
+    const attempt = store.attemptWebLogin(body.password);
+    if (!attempt.ok) return sendLoginWait(res, attempt.retryAfterMs, attempt.blocked);
     const token = createWebSessionToken(store.getWebAuthSecret());
     return sendJson(
       res,
@@ -154,6 +148,7 @@ export async function webAuth({ req, res, method, pathname }, { store, loginAtte
     return sendJson(res, 401, {
       error: '请先输入网站访问密码',
       requireWebAuth: true,
+      ...retryInfo(store.webLoginWaitMs()),
     });
   }
 

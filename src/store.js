@@ -14,6 +14,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '../data');
 const STORE_PATH = path.join(DATA_DIR, 'store.json');
 const MAX_LOGS = 500;
+const WEB_LOGIN_DELAYS_SEC = [10, 20, 30, 60, 120];
 
 function hashWebPassword(password, salt) {
   return crypto.scryptSync(String(password), String(salt), 64).toString('hex');
@@ -222,6 +223,41 @@ export class Store {
     const a = Buffer.from(actualHex, 'hex');
     const b = Buffer.from(wa.passwordHash, 'hex');
     return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  webLoginWaitMs(now = Date.now()) {
+    const until = this.data.webAuth.loginCooldown?.until ?? 0;
+    return Math.max(0, Math.min(until - now, WEB_LOGIN_DELAYS_SEC.at(-1) * 1000));
+  }
+
+  // The console has one shared password. Keep the final check, synchronous
+  // verification and cooldown update together, after the request body arrives.
+  attemptWebLogin(password, now = Date.now) {
+    const remaining = this.webLoginWaitMs(now());
+    if (remaining > 0) return { ok: false, blocked: true, retryAfterMs: remaining };
+
+    const previous = this.data.webAuth.loginCooldown;
+    if (this.verifyWebPassword(password)) {
+      if (previous) {
+        delete this.data.webAuth.loginCooldown;
+        this.save();
+      }
+      return { ok: true };
+    }
+
+    const failures = Math.min((previous?.failures ?? 0) + 1, WEB_LOGIN_DELAYS_SEC.length);
+    const retryAfterMs = WEB_LOGIN_DELAYS_SEC[failures - 1] * 1000;
+    const cooldown = { failures, until: now() + retryAfterMs };
+    this.data.webAuth.loginCooldown = cooldown;
+    try {
+      this.save();
+    } catch (err) {
+      // save() rolls back the store on disk failure. Still enforce the wait
+      // in this process and let the next successful save persist it.
+      this.data.webAuth.loginCooldown = cooldown;
+      console.error('[WebAuth] 登录等待时间暂未写入磁盘', err.message);
+    }
+    return { ok: false, blocked: false, retryAfterMs };
   }
 
   setWebPassword(newPassword) {

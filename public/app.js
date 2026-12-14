@@ -7,6 +7,7 @@ import { formatPortArrToStr } from './ports.js';
 import { bindSegmentedControls, createPolicyRateEditor, getRateControl, setRateControl } from './rateControls.js';
 import { createNetworkSettings } from './networkSettings.js';
 import { createServiceRestart } from './serviceRestart.js';
+import { createWebUnlock } from './webUnlock.js';
 
 // Keep slow responses from overwriting a newer view or a completed edit.
 const requests = new Map();
@@ -74,9 +75,11 @@ async function api(url, options = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && data.requireWebAuth && !url.startsWith('/api/web-auth/')) {
-      showWebAuthScreen('unlock');
+      showWebAuthScreen('unlock', data.retryAfterMs);
     }
-    throw new Error(data.error || `请求失败 (HTTP ${res.status})`);
+    throw Object.assign(new Error(data.error || `请求失败 (HTTP ${res.status})`), {
+      status: res.status, retryAfterMs: data.retryAfterMs,
+    });
   }
   return data;
 }
@@ -124,7 +127,14 @@ function formatDays(days) {
   return order.filter((d) => days.includes(d)).map((d) => DAY_LABELS[d]).join('、');
 }
 
-function showWebAuthScreen(mode = 'unlock') {
+const webUnlock = createWebUnlock(api, async (webAuth) => {
+  state.webAuth = webAuth;
+  updateWebAuthUi();
+  await bootstrapAfterWebAuth();
+  toast('已解锁进入控制台', 'success');
+});
+
+function showWebAuthScreen(mode = 'unlock', retryAfterMs) {
   document.getElementById('app-shell').classList.add('hidden');
   document.getElementById('login-screen').classList.add('hidden');
   document.getElementById('web-auth-screen').classList.remove('hidden');
@@ -145,8 +155,7 @@ function showWebAuthScreen(mode = 'unlock') {
     document.getElementById('wa-setup-confirm').value = '';
     setTimeout(() => document.getElementById('wa-setup-password').focus(), 50);
   } else {
-    document.getElementById('wa-password').value = '';
-    setTimeout(() => document.getElementById('wa-password').focus(), 50);
+    webUnlock.show(retryAfterMs);
   }
 }
 
@@ -1953,33 +1962,6 @@ function bindEvents() {
     btn.textContent = isPwd ? '隐藏' : '显示';
   });
 
-  document.getElementById('wa-unlock-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const btn = document.getElementById('wa-unlock-btn');
-    const errBox = document.getElementById('wa-unlock-error');
-    const password = document.getElementById('wa-password').value;
-    errBox.classList.add('hidden');
-    btn.disabled = true;
-    btn.textContent = '验证中...';
-    try {
-      const res = await api('/api/web-auth/login', {
-        method: 'POST',
-        body: { password },
-      });
-      state.webAuth = res.webAuth;
-      updateWebAuthUi();
-      await bootstrapAfterWebAuth();
-      toast('已解锁进入控制台', 'success');
-    } catch (err) {
-      errBox.textContent = err.message;
-      errBox.classList.remove('hidden');
-      document.getElementById('wa-password').select();
-    } finally {
-      btn.disabled = false;
-      btn.textContent = '解锁进入控制台';
-    }
-  });
-
   document.getElementById('wa-setup-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = document.getElementById('wa-setup-btn');
@@ -2757,7 +2739,7 @@ async function init() {
 
   const wa = await loadWebAuthStatus();
   if (wa.locked) {
-    showWebAuthScreen('unlock');
+    showWebAuthScreen('unlock', wa.retryAfterMs);
     return;
   }
   if (wa.needsSetup) {

@@ -48,7 +48,8 @@ async function fixture(t, interfaces = [], onRestart = null) {
 test('HTTP API and scheduler use the same SLP write units with local device data', async (t) => {
   const { api, url, writes, store } = await fixture(t);
   for (const file of ['/', '/app.js', '/rateLimits.js', '/policyRates.js', '/policyDisplay.js', '/ports.js',
-    '/rateControls.js', '/display.js', '/speedChart.js', '/networkSettings.js', '/networkAddresses.js', '/serviceRestart.js']) {
+    '/rateControls.js', '/display.js', '/speedChart.js', '/networkSettings.js', '/networkAddresses.js', '/serviceRestart.js',
+    '/webUnlock.js']) {
     const response = await fetch(url + file);
     assert.equal(response.status, 200);
     await response.text();
@@ -83,6 +84,36 @@ test('HTTP API and scheduler use the same SLP write units with local device data
   await api('local-switches/' + sw.id, 'DELETE');
   assert.deepEqual(store.getPortComments(sw.deviceIndex), {});
   assert.equal(store.getPolicy(policy.id).enabled, false);
+});
+
+test('the unlock API issues a countdown, preserves it on refresh and skips verification during the wait', async (t) => {
+  const { api, url, store } = await fixture(t);
+  store.setWebPassword('test-fixture-only');
+  let checks = 0;
+  store.verifyWebPassword = () => { checks++; return false; };
+  const submit = () => fetch(url + '/api/web-auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'fixture-input' }),
+  });
+  const status = () => api('web-auth/status');
+  assert.equal((await status()).retryAfterMs, 0);
+  const failure = await submit();
+  assert.equal(failure.status, 401);
+  assert.equal(failure.headers.get('Retry-After'), '10');
+  assert.equal((await failure.json()).retryAfterMs, 10000);
+  const refreshed = await status();
+  assert.ok(refreshed.locked && refreshed.retryAfterMs > 0 && refreshed.retryAfterMs <= 10000);
+  assert.equal(refreshed.retryAfterSec, Math.ceil(refreshed.retryAfterMs / 1000));
+  const blocked = await submit();
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get('Set-Cookie'), null);
+  const wait = await blocked.json();
+  assert.equal(blocked.headers.get('Retry-After'), String(wait.retryAfterSec));
+  assert.ok(wait.retryAfterMs > 0 && wait.retryAfterMs <= refreshed.retryAfterMs);
+  assert.equal(checks, 1);
+  const afterRestart = new Store(store.filePath);
+  assert.ok(afterRestart.webLoginWaitMs() > 0);
+  assert.equal(afterRestart.data.webAuth.loginCooldown.failures, 1);
 });
 
 test('service restart requires explicit confirmation for the current instance and rejects busy or repeated requests', async (t) => {

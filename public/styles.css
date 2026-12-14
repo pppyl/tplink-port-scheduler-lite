@@ -126,6 +126,19 @@ body {
   margin-top: 4px;
 }
 
+#wa-unlock-btn.waiting {
+  opacity: 1;
+  background: #e2e8f0;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+#wa-unlock-form :disabled:not(.btn) {
+  cursor: not-allowed;
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+}
+
 .login-footnote {
   margin-top: 18px;
   padding-top: 14px;

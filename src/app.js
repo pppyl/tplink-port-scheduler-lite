@@ -60,7 +60,7 @@ export function createApp({
   const service = createServiceControl(onRestart);
   const services = {
     store, client, localSwitchManager, scheduler, deviceService, network, service,
-    loginAttemptMap: new Map(), legacyStorePath,
+    legacyStorePath,
     inspectLegacyLocalStore: () => inspectLegacyLocalStore(store, legacyStorePath),
   };
   // The first handler enforces the access gate before any management route.
