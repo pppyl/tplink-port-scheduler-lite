@@ -1,0 +1,15 @@
+data/
+dist/
+dist-staging/
+runtime/
+node_modules/
+coverage/
+.env
+.env.*
+!.env.example
+*.tmp
+*.bak
+*.pem
+*.key
+*.log
+*.zip

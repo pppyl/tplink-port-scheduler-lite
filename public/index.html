@@ -1,0 +1,1056 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TP-LINK 交换机统一控制台（商云 + 本地直连）</title>
+  <link rel="stylesheet" href="/styles.css?v=14" />
+</head>
+<body>
+  <!-- Website Access Password Gate (Password-Only, No Username) -->
+  <div class="login-screen hidden" id="web-auth-screen">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-icon login-icon web-lock-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="4" y="11" width="16" height="10" rx="2.5"></rect>
+            <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+            <circle cx="12" cy="16" r="1.2" fill="currentColor"></circle>
+          </svg>
+        </div>
+        <h1 id="wa-title">输入网站访问密码</h1>
+        <p id="wa-subtitle">TP-LINK 交换机统一控制台已开启访问密码保护（无需账号）</p>
+      </div>
+
+      <!-- Mode A: Unlock with Password -->
+      <form id="wa-unlock-form" class="form-stack hidden">
+        <div class="form-group">
+          <label for="wa-password">访问密码</label>
+          <div class="password-wrap">
+            <input type="password" id="wa-password" class="input" required placeholder="请输入网站访问密码" autocomplete="current-password" />
+            <button type="button" class="toggle-pwd-btn" id="wa-toggle-pwd" tabindex="-1">显示</button>
+          </div>
+        </div>
+        <div id="wa-unlock-error" class="callout error hidden"></div>
+        <button type="submit" class="btn btn-primary btn-login-submit" id="wa-unlock-btn">
+          解锁进入控制台
+        </button>
+      </form>
+
+      <!-- Mode B: First-Time Set Website Password -->
+      <form id="wa-setup-form" class="form-stack hidden">
+        <div class="form-group">
+          <label for="wa-setup-password">设置网站访问密码（至少 4 位，无需账号）</label>
+          <div class="password-wrap">
+            <input type="password" id="wa-setup-password" class="input" required minlength="4" placeholder="请输入要设置的访问密码" autocomplete="new-password" />
+            <button type="button" class="toggle-pwd-btn" id="wa-setup-toggle-pwd" tabindex="-1">显示</button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="wa-setup-confirm">确认访问密码</label>
+          <input type="password" id="wa-setup-confirm" class="input" required minlength="4" placeholder="请再次输入访问密码" autocomplete="new-password" />
+        </div>
+        <div id="wa-setup-error" class="callout error hidden"></div>
+        <button type="submit" class="btn btn-primary btn-login-submit" id="wa-setup-btn">
+          保存密码并进入
+        </button>
+        <button type="button" class="btn btn-secondary btn-login-submit" id="wa-skip-setup-btn" style="margin-top:0;">
+          暂不开启密码保护，直接进入
+        </button>
+      </form>
+
+      <div class="login-footnote">
+        访问密码以 <code>scrypt</code> 加盐哈希保存在本地 <code>data/store.json</code>，验证通过后 30 天免重复输入。
+      </div>
+    </div>
+  </div>
+
+  <!-- First-Entry TP-LINK Cloud Login Gate -->
+  <div class="login-screen hidden" id="login-screen">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-icon login-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="5" width="20" height="14" rx="2.5"></rect>
+            <path d="M6 12h.01M10 12h.01M14 12h.01M18 12h.01"></path>
+            <path d="M6 16h12"></path>
+          </svg>
+        </div>
+        <h1>TP-LINK 商云端口定时限速</h1>
+        <p>请先登录您的 TP-LINK 商用云平台账号（smbcloud.tp-link.com.cn）</p>
+      </div>
+
+      <form id="login-form" class="form-stack">
+        <div class="form-group">
+          <label for="login-username">商云账号（手机号 / 用户名）</label>
+          <input type="text" id="login-username" class="input" required placeholder="请输入 TP-LINK 商用云账号" autocomplete="username" />
+        </div>
+        <div class="form-group">
+          <label for="login-password">登录密码</label>
+          <div class="password-wrap">
+            <input type="password" id="login-password" class="input" required placeholder="请输入登录密码" autocomplete="current-password" />
+            <button type="button" class="toggle-pwd-btn" id="login-toggle-pwd" tabindex="-1">显示</button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="login-account-type">账号类型</label>
+          <select id="login-account-type" class="input">
+            <option value="">自动识别（推荐）</option>
+            <option value="0">TP-LINK ID 主账号</option>
+            <option value="1">企业子账号</option>
+          </select>
+        </div>
+
+        <div id="login-error" class="callout error hidden"></div>
+
+        <button type="submit" class="btn btn-primary btn-login-submit" id="login-submit-btn">
+          登录商云并同步交换机
+        </button>
+        <button type="button" class="btn btn-secondary btn-login-submit" id="btn-enter-local-only" style="margin-top:0;">
+          暂不登录商云，直接进入（本地直连模式）
+        </button>
+      </form>
+
+      <div class="login-footnote">
+        账号与定时策略仅保存在当前电脑本地 <code>data/store.json</code> 中，不会上传到任何第三方服务。
+      </div>
+    </div>
+  </div>
+
+  <div class="app-shell hidden" id="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="5" width="20" height="14" rx="2.5"></rect>
+            <path d="M6 12h.01M10 12h.01M14 12h.01M18 12h.01"></path>
+            <path d="M6 16h12"></path>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">交换机控制台</div>
+          <div class="brand-sub">TP-LINK 商云 + 本地直连</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-view="policies">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <circle cx="12" cy="12" r="9"></circle>
+            <polyline points="12 7 12 12 15.5 14"></polyline>
+          </svg>
+          <span>定时策略</span>
+          <span class="nav-badge" id="nav-policy-count">0</span>
+        </button>
+        <button class="nav-item" data-view="devices">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="2" y="4" width="20" height="6" rx="1.5"></rect>
+            <rect x="2" y="14" width="20" height="6" rx="1.5"></rect>
+            <line x1="6" y1="7" x2="6.01" y2="7"></line>
+            <line x1="6" y1="17" x2="6.01" y2="17"></line>
+          </svg>
+          <span>设备与端口</span>
+          <span class="nav-badge" id="nav-device-count">0</span>
+        </button>
+        <button class="nav-item" data-view="logs">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="8" y1="13" x2="16" y2="13"></line>
+            <line x1="8" y1="17" x2="13" y2="17"></line>
+          </svg>
+          <span>执行日志</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>系统设置</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="clock-box">
+          <div class="clock-label">
+            <span class="pulse-dot" id="scheduler-dot"></span>
+            <span id="scheduler-status-text">调度器运行中</span>
+          </div>
+          <div class="clock-time" id="server-clock">--:--:--</div>
+          <div class="clock-date" id="server-date">加载中...</div>
+        </div>
+        <div class="session-pill" id="session-pill">
+          <span class="dot"></span>
+          <span id="session-text">账号: 未连接</span>
+          <button type="button" class="logout-mini-btn" id="btn-logout-account" title="登录或切换 TP-LINK 商云账号">切换</button>
+        </div>
+        <button type="button" class="web-lock-sidebar-btn hidden" id="btn-web-lock" title="立即锁定控制台并退出当前浏览器会话">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="4" y="11" width="16" height="10" rx="2"></rect>
+            <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+          </svg>
+          <span>锁定网站</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <!-- VIEW 1: Policies -->
+      <section class="view active" id="view-policies">
+        <header class="page-header">
+          <div>
+            <h1>每日定时限速策略</h1>
+            <p class="subtitle">按每日指定时间点自动下发端口限速；如需恢复不限速或切换档位，新增或复制第二条策略即可。</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-secondary" id="btn-sync-devices-top">同步云端设备</button>
+            <button class="btn btn-primary" id="btn-new-policy">+ 新建定时策略</button>
+          </div>
+        </header>
+
+        <!-- Metrics Strip -->
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-label">已启用策略</div>
+            <div class="stat-value" id="stat-enabled">0 / 0</div>
+            <div class="stat-meta">按本地系统时间每分钟精确触发</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">下一条待执行</div>
+            <div class="stat-value stat-value-sm" id="stat-next-time">暂无计划</div>
+            <div class="stat-meta" id="stat-next-detail">新建策略后自动计算下次触发</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">已接入交换机</div>
+            <div class="stat-value" id="stat-devices">0 台</div>
+            <div class="stat-meta" id="stat-devices-meta">点击“同步云端设备”更新</div>
+          </div>
+        </div>
+
+        <!-- Filter Bar -->
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <select id="policy-filter-device" class="input select-sm">
+              <option value="">全部设备</option>
+            </select>
+            <input type="text" id="policy-search" class="input input-sm" placeholder="搜索策略名称、端口号..." />
+          </div>
+          <div class="toolbar-right">
+            <span class="refresh-stamp" id="policies-refresh-stamp"></span>
+            <button class="btn btn-ghost btn-sm" id="btn-refresh-policies">刷新列表</button>
+          </div>
+        </div>
+
+        <!-- Policies Table -->
+        <div class="card table-card">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width: 110px;">触发时间</th>
+                  <th>策略名称</th>
+                  <th>目标设备与端口</th>
+                  <th>限速目标 (入口 / 出口)</th>
+                  <th style="width: 170px;">最近执行 / 下次触发</th>
+                  <th style="width: 72px;">状态</th>
+                  <th style="width: 225px; text-align: right;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="policies-tbody">
+                <tr>
+                  <td colspan="7" class="empty-cell">加载中...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: Devices & Ports -->
+      <section class="view" id="view-devices">
+        <header class="page-header">
+          <div>
+            <h1>设备与端口管理</h1>
+            <p class="subtitle">统一管理 TP-LINK 商云与本地局域网直连交换机，支持端口实时状态、限速与 802.1Q VLAN 设置。</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-soft hidden" id="btn-import-legacy-local">导入旧本地版交换机</button>
+            <button class="btn btn-secondary" id="btn-add-local-switch">+ 添加本地交换机</button>
+            <button class="btn btn-primary" id="btn-refresh-devices">同步云端设备</button>
+          </div>
+        </header>
+
+        <div class="device-filter-bar hidden" id="device-source-bar">
+          <div class="chart-seg" id="device-source-filter">
+            <button type="button" class="chart-seg-btn active" data-source="all">全部设备 <span class="seg-count" id="dsf-all">0</span></button>
+            <button type="button" class="chart-seg-btn" data-source="cloud">商云设备 <span class="seg-count" id="dsf-cloud">0</span></button>
+            <button type="button" class="chart-seg-btn" data-source="local">本地直连 <span class="seg-count" id="dsf-local">0</span></button>
+          </div>
+        </div>
+
+        <div class="device-cards" id="device-cards">
+          <div class="empty-box">点击“同步云端设备”或“+ 添加本地交换机”开始管理</div>
+        </div>
+
+        <div id="device-detail-panel" class="hidden">
+          <!-- Device Workspace Sub-Tabs -->
+          <div class="device-subnav">
+            <div class="subtab-group" id="device-subtabs">
+              <button type="button" class="subtab-btn active" data-dev-tab="ports">端口状态与限速</button>
+              <button type="button" class="subtab-btn" data-dev-tab="vlan">端口 VLAN 设置 (802.1Q)</button>
+            </div>
+          </div>
+
+          <!-- SUB-TAB 1: Ports & Rate Limits -->
+          <div class="dev-tab-pane active" id="dev-tab-ports">
+            <!-- Switch Hardware Panel Visualizer -->
+            <div class="card switch-chassis-card">
+              <div class="chassis-header">
+                <div>
+                  <div class="chassis-title-row">
+                    <h2 id="selected-device-title">交换机面板</h2>
+                    <button type="button" class="card-mini-btn" id="btn-rename-selected-device" title="修改当前设备名称">改名</button>
+                    <div class="chassis-summary" id="chassis-port-summary"></div>
+                  </div>
+                  <div class="chassis-meta" id="selected-device-meta"></div>
+                </div>
+                <div class="chassis-actions">
+                  <span class="refresh-stamp" id="ports-refresh-stamp"></span>
+                  <button class="btn btn-secondary btn-sm" id="btn-reload-ports">刷新端口状态</button>
+                </div>
+              </div>
+
+              <div class="chassis-legend">
+                <span><i class="led led-up"></i> 已连接</span>
+                <span><i class="led led-down"></i> 未连接</span>
+                <span><i class="led led-off"></i> 已关闭</span>
+                <span><i class="led led-limited"></i> 已限速</span>
+                <span class="legend-hint">点击面板上的端口可多选，用于下方批量操作</span>
+              </div>
+
+              <div class="switch-panel-grid" id="switch-panel-grid"></div>
+
+              <div class="batch-bar" id="port-batch-bar">
+                <div class="batch-info">
+                  已选中 <strong id="selected-ports-count">0</strong> 个端口
+                  <span id="selected-ports-preview" class="muted"></span>
+                </div>
+                <div class="batch-actions">
+                  <button class="btn btn-ghost btn-sm" id="btn-clear-port-selection">清空选择</button>
+                  <button class="btn btn-secondary btn-sm" id="btn-manual-limit-selected" disabled>立即手动限速</button>
+                  <button class="btn btn-primary btn-sm" id="btn-schedule-selected" disabled>创建定时策略</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Port Rate History Curve Card (Cloud devices) -->
+            <div class="card chart-card" id="port-chart-card">
+              <div class="chart-header">
+                <div class="chart-title-group">
+                  <h2>端口速率曲线</h2>
+                  <select id="chart-port-select" class="input select-xs"></select>
+                  <span class="muted" id="chart-limit-badge"></span>
+                </div>
+                <div class="chart-controls">
+                  <div class="chart-seg" id="chart-mode-group">
+                    <button type="button" class="chart-seg-btn" data-mode="hour">1小时</button>
+                    <button type="button" class="chart-seg-btn" data-mode="halfday">12小时</button>
+                    <button type="button" class="chart-seg-btn active" data-mode="day">24小时</button>
+                    <button type="button" class="chart-seg-btn" data-mode="week">7天</button>
+                  </div>
+                  <div class="chart-seg" id="chart-unit-group">
+                    <button type="button" class="chart-seg-btn active" data-unit="KBps">KB/s</button>
+                    <button type="button" class="chart-seg-btn" data-unit="Mbps">Mb/s</button>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-reload-chart">刷新曲线</button>
+                </div>
+              </div>
+
+              <div class="chart-metrics" id="chart-metrics">
+                <div class="chart-metrics-list">
+                  <div class="chart-metric"><span class="dot-up"></span>峰值上行 <strong id="cm-peak-up">—</strong></div>
+                  <div class="chart-metric"><span class="dot-down"></span>峰值下行 <strong id="cm-peak-down">—</strong></div>
+                  <div class="chart-metric">平均上行 <strong id="cm-avg-up">—</strong></div>
+                  <div class="chart-metric">平均下行 <strong id="cm-avg-down">—</strong></div>
+                </div>
+                <div class="chart-legend-inline" id="chart-legend-inline">
+                  <span class="legend-item"><span class="dot-up"></span>上行速率</span>
+                  <span class="legend-item"><span class="dot-down"></span>下行速率</span>
+                  <span class="legend-item legend-limit hidden" id="chart-legend-limit"><span class="dash-limit"></span>入口限速</span>
+                </div>
+              </div>
+
+              <div class="chart-canvas-wrap" id="port-chart-container">
+                <div class="chart-empty">选择设备后自动加载端口速率曲线</div>
+              </div>
+            </div>
+
+            <!-- Ports Table -->
+            <div class="card table-card">
+              <div class="table-card-toolbar">
+                <div class="table-card-title-group">
+                  <h3>端口详细列表</h3>
+                  <div class="chart-seg" id="port-filter-group">
+                    <button type="button" class="chart-seg-btn active" data-filter="all">全部 <span class="seg-count" id="pf-count-all">0</span></button>
+                    <button type="button" class="chart-seg-btn" data-filter="up">已连接 <span class="seg-count" id="pf-count-up">0</span></button>
+                    <button type="button" class="chart-seg-btn" data-filter="limited">已限速 <span class="seg-count" id="pf-count-limited">0</span></button>
+                  </div>
+                </div>
+                <div class="table-card-search">
+                  <input type="text" id="port-table-search" class="input input-sm" placeholder="搜索端口号或备注..." />
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width: 44px;"><input type="checkbox" id="ports-check-all" /></th>
+                      <th style="width: 90px;">端口</th>
+                      <th>备注</th>
+                      <th style="width: 140px;">连接状态 / 速率</th>
+                      <th style="width: 82px;">PVID</th>
+                      <th style="width: 120px;">入口限速</th>
+                      <th style="width: 120px;">出口限速</th>
+                      <th style="width: 150px;">实时吞吐</th>
+                      <th style="width: 230px; text-align: right;">快捷操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ports-tbody">
+                    <tr><td colspan="9" class="empty-cell">请选择一台设备查看端口</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUB-TAB 2: 802.1Q VLAN & PVID Management -->
+          <div class="dev-tab-pane" id="dev-tab-vlan">
+            <!-- VLAN Mode & Table Card -->
+            <div class="card vlan-card">
+              <div class="vlan-header">
+                <div class="vlan-header-left">
+                  <h2>802.1Q VLAN 配置</h2>
+                  <span class="pill pill-offline" id="vlan-state-pill">读取中...</span>
+                  <div class="vlan-mode-control">
+                    <label class="switch">
+                      <input type="checkbox" id="vlan-enable-toggle" />
+                      <span class="slider"></span>
+                    </label>
+                    <span class="muted" id="vlan-toggle-label">启用 802.1Q VLAN</span>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-apply-vlan-mode">应用开关</button>
+                </div>
+                <div class="vlan-header-actions">
+                  <span class="refresh-stamp" id="vlan-refresh-stamp"></span>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-reload-vlan">刷新 VLAN</button>
+                  <button type="button" class="btn btn-danger-outline btn-sm" id="btn-del-selected-vlans" disabled>删除选中</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-add-vlan">+ 新增 VLAN</button>
+                </div>
+              </div>
+
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width: 44px;"><input type="checkbox" id="vlan-check-all" /></th>
+                      <th style="width: 100px;">VLAN ID</th>
+                      <th style="width: 160px;">VLAN 名称</th>
+                      <th>Untagged 端口</th>
+                      <th>Tagged 端口</th>
+                      <th style="width: 96px;">成员数</th>
+                      <th style="width: 140px; text-align: right;">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="vlan-tbody">
+                    <tr><td colspan="7" class="empty-cell">切换到此页签后自动加载 802.1Q VLAN 配置...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Port PVID Matrix Card -->
+            <div class="card vlan-pvid-card">
+              <div class="chassis-header">
+                <div>
+                  <h2>端口 PVID 分布与批量设置</h2>
+                  <div class="chassis-meta">点击下方端口可多选，一键批量修改所选端口的默认 PVID（端口需先属于目标 VLAN）</div>
+                </div>
+              </div>
+
+              <div class="switch-panel-grid" id="vlan-pvid-grid"></div>
+
+              <div class="batch-bar">
+                <div class="batch-info">
+                  已选 <strong id="pvid-selected-count">0</strong> 个端口
+                  <span id="pvid-selected-preview" class="muted"></span>
+                </div>
+                <div class="batch-actions">
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-pvid-sel">清空选择</button>
+                  <select id="pvid-target-select" class="input select-xs" style="width:170px;">
+                    <option value="">选择目标 PVID...</option>
+                  </select>
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-apply-pvid" disabled>应用 PVID</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: Logs -->
+      <section class="view" id="view-logs">
+        <header class="page-header">
+          <div>
+            <h1>执行日志</h1>
+            <p class="subtitle">记录每次定时触发与手动下发的端口限速详情，包含变更前后的速率对比。</p>
+          </div>
+          <div class="header-actions" style="align-items:center;">
+            <span class="refresh-stamp" id="logs-refresh-stamp"></span>
+            <button class="btn btn-secondary" id="btn-refresh-logs">刷新日志</button>
+            <button class="btn btn-danger-outline" id="btn-clear-logs">清空日志</button>
+          </div>
+        </header>
+
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <select id="log-filter-status" class="input select-sm">
+              <option value="">全部状态</option>
+              <option value="success">成功</option>
+              <option value="failed">失败</option>
+            </select>
+            <select id="log-filter-device" class="input select-sm">
+              <option value="">全部设备</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card table-card">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width: 160px;">执行时间</th>
+                  <th style="width: 100px;">触发方式</th>
+                  <th>策略 / 设备</th>
+                  <th>变更明细</th>
+                  <th style="width: 90px;">耗时</th>
+                  <th style="width: 80px;">结果</th>
+                </tr>
+              </thead>
+              <tbody id="logs-tbody">
+                <tr><td colspan="6" class="empty-cell">暂无执行记录</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: Settings -->
+      <section class="view" id="view-settings">
+        <header class="page-header">
+          <div>
+            <h1>系统与商云账号设置</h1>
+            <p class="subtitle">配置 TP-LINK 商用云登录凭据与定时任务重试策略。</p>
+          </div>
+        </header>
+
+        <div class="settings-layout">
+          <div class="card settings-card settings-card-full" id="network-settings-card">
+            <div class="settings-card-head">
+              <div>
+                <h2>服务端口与局域网访问设置</h2>
+                <p class="subtitle" style="margin-top:4px;margin-bottom:0;">自定义本控制面板的 HTTP 监听端口，并按需关闭不需要的局域网访问地址（例如 WSL / VMware / 虚拟网卡）。修改保存后，重启服务生效。</p>
+              </div>
+              <div class="settings-head-pills">
+                <span class="pill pill-pvid" id="server-port-pill">当前端口: 3780</span>
+                <span class="pill pill-warn hidden" id="network-restart-pill">已修改 · 重启后生效</span>
+              </div>
+            </div>
+
+            <div id="network-env-warning" class="callout warn hidden" style="margin-top:0;margin-bottom:14px;"></div>
+
+            <form id="network-config-form" class="form-stack">
+              <div class="net-port-row">
+                <div class="form-group" style="max-width:240px;">
+                  <label for="cfg-server-port">自定义监听端口（1 - 65535）</label>
+                  <input type="number" id="cfg-server-port" class="input" min="1" max="65535" value="3780" required placeholder="例如 3780 或 8080" />
+                </div>
+                <div class="form-group flex-2">
+                  <label>常用端口快捷填入</label>
+                  <div class="quick-chips-row" style="min-height:38px;">
+                    <button type="button" class="chip" data-port-preset="3780">3780 (默认)</button>
+                    <button type="button" class="chip" data-port-preset="8080">8080</button>
+                    <button type="button" class="chip" data-port-preset="8888">8888</button>
+                    <button type="button" class="chip" data-port-preset="13780">13780</button>
+                    <span class="muted" id="net-local-url-preview" style="margin-left:8px;font-variant-numeric:tabular-nums;">本机地址：http://localhost:3780</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="lan-access-section">
+                <div class="lan-access-bar">
+                  <div class="lan-master-toggle">
+                    <label class="switch">
+                      <input type="checkbox" id="cfg-lan-enabled" checked />
+                      <span class="slider"></span>
+                    </label>
+                    <div>
+                      <div class="lan-master-title">允许局域网访问</div>
+                      <div class="muted" id="lan-access-summary">开启后可按下方网卡逐个控制允许或关闭哪些局域网地址</div>
+                    </div>
+                  </div>
+                  <div class="lan-quick-actions">
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-lan-enable-all">全部开启</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-lan-disable-virtual">关闭虚拟网卡</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-lan-local-only">仅本机访问</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-lan-nics">刷新网卡</button>
+                  </div>
+                </div>
+
+                <div class="lan-nic-grid" id="lan-interfaces-grid">
+                  <div class="muted" style="grid-column:1/-1;padding:12px 0;">正在检测本机局域网网卡...</div>
+                </div>
+
+                <div id="lan-stale-bar" class="lan-stale-bar hidden">
+                  <span id="lan-stale-text"></span>
+                  <button type="button" class="link-btn" id="btn-clear-stale-ips">清理已离线 IP</button>
+                </div>
+              </div>
+
+              <div class="form-actions" style="align-items:center;flex-wrap:wrap;">
+                <button type="submit" class="btn btn-primary" id="btn-save-network-config">保存设置（重启后生效）</button>
+                <span class="muted" style="font-size:12.5px;">保存不会中断当前网页连接；关闭运行窗口并重新运行 <code>start.bat</code> 后立即按新配置监听。</span>
+              </div>
+            </form>
+            <div id="network-config-result" class="callout hidden"></div>
+          </div>
+
+          <div class="card settings-card">
+            <h2>TP-LINK 商用云凭据</h2>
+            <form id="settings-form" class="form-stack">
+              <div class="form-group">
+                <label for="cfg-username">商云账号（手机号 / 用户名）</label>
+                <input type="text" id="cfg-username" class="input" required placeholder="请输入 TP-LINK 商用云账号" />
+              </div>
+              <div class="form-group">
+                <label for="cfg-password">商云密码 <span class="muted" id="cfg-password-hint">（留空表示保持当前已保存密码不变）</span></label>
+                <input type="password" id="cfg-password" class="input" placeholder="如需修改请输入新密码" autocomplete="new-password" />
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="cfg-account-type">账号类型</label>
+                  <select id="cfg-account-type" class="input">
+                    <option value="">自动识别（推荐）</option>
+                    <option value="0">TP-LINK ID 主账号</option>
+                    <option value="1">企业子账号</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="cfg-retry-count">定时失败重试次数</label>
+                  <input type="number" id="cfg-retry-count" class="input" min="0" max="5" value="2" />
+                </div>
+                <div class="form-group">
+                  <label for="cfg-retry-delay">重试间隔（秒）</label>
+                  <input type="number" id="cfg-retry-delay" class="input" min="2" max="120" value="10" />
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary">保存配置</button>
+                <button type="button" class="btn btn-secondary" id="btn-test-auth">测试登录连接</button>
+              </div>
+            </form>
+            <div id="auth-test-result" class="callout hidden"></div>
+          </div>
+
+          <div class="card settings-card">
+            <div class="settings-card-head">
+              <h2>网站访问密码（无账号保护）</h2>
+              <span class="pill pill-offline" id="web-auth-status-pill">未开启</span>
+            </div>
+            <p class="subtitle" style="margin-top:-6px;margin-bottom:14px;">开启后，打开本网站或调用接口必须输入访问密码（无需账号），适合局域网共享或公网反代场景。</p>
+            <form id="web-auth-settings-form" class="form-stack">
+              <div class="form-group hidden" id="was-current-group">
+                <label for="was-current-pwd">当前访问密码</label>
+                <input type="password" id="was-current-pwd" class="input" placeholder="修改或关闭密码时需先验证当前密码" autocomplete="current-password" />
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="was-new-pwd" id="was-new-label">设置访问密码（至少 4 位）</label>
+                  <input type="password" id="was-new-pwd" class="input" minlength="4" placeholder="请输入新访问密码" autocomplete="new-password" />
+                </div>
+                <div class="form-group">
+                  <label for="was-confirm-pwd">确认访问密码</label>
+                  <input type="password" id="was-confirm-pwd" class="input" minlength="4" placeholder="请再次输入确认" autocomplete="new-password" />
+                </div>
+              </div>
+              <div class="form-actions" style="flex-wrap:wrap;">
+                <button type="submit" class="btn btn-primary" id="was-save-btn">开启密码保护</button>
+                <button type="button" class="btn btn-secondary hidden" id="was-revoke-btn">使其他浏览器下线</button>
+                <button type="button" class="btn btn-danger-outline hidden" id="was-disable-btn">关闭密码保护</button>
+              </div>
+            </form>
+            <div id="was-result" class="callout hidden"></div>
+          </div>
+
+          <div class="card info-card">
+            <h3>使用与会话说明</h3>
+            <ul class="info-list">
+              <li><strong>单 Web 会话限制：</strong>TP-LINK 商用云默认限制同一账号 Web 端同时仅允许 <code>1</code> 个在线会话。本服务在后台自动维护会话，并在被官方网页挤下线后自动重新登录，不会漏掉定时任务。</li>
+              <li><strong>建议（可选）：</strong>若您需要频繁在浏览器中同时打开官方商云后台，建议在商云后台创建一个有设备管理权限的<strong>子账号</strong>专供本定时网站使用。</li>
+              <li><strong>读写前保护：</strong>每次下发限速前，系统会自动读取端口当前的开启状态、速率/双工模式等参数并原样保留，仅修改您指定的入口/出口限速值。</li>
+              <li><strong>无结束时间设计：</strong>每条策略只在设定的每日时间点下发一次目标限速。例如设置 <code>19:00 限速 614.4 Mb/s</code>，再复制一条设置 <code>00:00 不限速</code> 即可灵活分段控制。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: Create / Edit Policy -->
+  <div class="modal-backdrop hidden" id="policy-modal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h2 id="policy-modal-title">新建定时限速策略</h2>
+        <button class="icon-btn" id="policy-modal-close" aria-label="关闭">&times;</button>
+      </div>
+      <form id="policy-form" class="modal-body">
+        <input type="hidden" id="pm-id" />
+
+        <div class="form-row">
+          <div class="form-group flex-2">
+            <label for="pm-name">策略名称</label>
+            <input type="text" id="pm-name" class="input" required placeholder="例如：晚高峰端口1限速614.4M 或 凌晨恢复不限速" />
+          </div>
+          <div class="form-group flex-1">
+            <label for="pm-time">每日触发时间（24小时制）</label>
+            <input type="time" id="pm-time" class="input" required value="19:00" />
+          </div>
+        </div>
+
+        <div class="quick-chips-row">
+          <span class="chip-label">快捷时间：</span>
+          <button type="button" class="chip" data-time="00:00">00:00</button>
+          <button type="button" class="chip" data-time="07:00">07:00</button>
+          <button type="button" class="chip" data-time="08:00">08:00</button>
+          <button type="button" class="chip" data-time="12:00">12:00</button>
+          <button type="button" class="chip" data-time="18:00">18:00</button>
+          <button type="button" class="chip" data-time="19:00">19:00</button>
+          <button type="button" class="chip" data-time="22:00">22:00</button>
+          <button type="button" class="chip" data-time="23:00">23:00</button>
+        </div>
+
+        <div class="form-group">
+          <div class="label-row">
+            <label>生效周期</label>
+            <div class="mini-actions">
+              <button type="button" class="link-btn" data-days-preset="all">每天</button>
+              <button type="button" class="link-btn" data-days-preset="weekday">工作日</button>
+              <button type="button" class="link-btn" data-days-preset="weekend">周末</button>
+            </div>
+          </div>
+          <div class="days-picker" id="pm-days">
+            <label class="day-pill"><input type="checkbox" value="1" checked /><span>周一</span></label>
+            <label class="day-pill"><input type="checkbox" value="2" checked /><span>周二</span></label>
+            <label class="day-pill"><input type="checkbox" value="3" checked /><span>周三</span></label>
+            <label class="day-pill"><input type="checkbox" value="4" checked /><span>周四</span></label>
+            <label class="day-pill"><input type="checkbox" value="5" checked /><span>周五</span></label>
+            <label class="day-pill"><input type="checkbox" value="6" checked /><span>周六</span></label>
+            <label class="day-pill"><input type="checkbox" value="0" checked /><span>周日</span></label>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <div class="label-row">
+            <label for="pm-device">目标交换机设备</label>
+            <button type="button" class="link-btn" id="pm-refresh-devices">从云端刷新设备</button>
+          </div>
+          <select id="pm-device" class="input" required>
+            <option value="">请选择设备...</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <div class="label-row">
+            <label>目标端口（可多选）<span class="muted" id="pm-ports-summary"></span></label>
+            <div class="mini-actions">
+              <button type="button" class="link-btn" id="pm-load-device-ports">加载实时端口状态</button>
+              <button type="button" class="link-btn" id="pm-select-all-ports">全选</button>
+              <button type="button" class="link-btn" id="pm-clear-ports">清空</button>
+            </div>
+          </div>
+          <div class="port-picker-grid" id="pm-port-grid"></div>
+        </div>
+
+        <div class="rate-section-grid">
+          <!-- Ingress -->
+          <div class="rate-box">
+            <div class="rate-box-title">入口限速（Ingress）</div>
+            <div class="segmented" data-rate-target="pm-ingress">
+              <button type="button" class="seg-btn active" data-mode="limit">指定限速</button>
+              <button type="button" class="seg-btn" data-mode="unlimited">不限速 (0)</button>
+              <button type="button" class="seg-btn" data-mode="keep">保持不变</button>
+            </div>
+            <div class="rate-input-wrap" id="pm-ingress-wrap">
+              <input type="number" id="pm-ingress-val" class="input" min="0" max="10000" step="0.001" placeholder="例如 614.4" value="100" />
+              <span class="unit-tag">Mb/s</span>
+            </div>
+            <div class="quick-chips-row compact" data-preset-for="pm-ingress">
+              <button type="button" class="chip" data-mbps="51.2">51.2M</button>
+              <button type="button" class="chip" data-mbps="102.4">102.4M</button>
+              <button type="button" class="chip" data-mbps="204.8">204.8M</button>
+              <button type="button" class="chip" data-mbps="409.6">409.6M</button>
+              <button type="button" class="chip" data-mbps="512">512M</button>
+              <button type="button" class="chip" data-mbps="614.4">614.4M</button>
+            </div>
+          </div>
+
+          <!-- Egress -->
+          <div class="rate-box">
+            <div class="rate-box-title">出口限速（Egress）</div>
+            <div class="segmented" data-rate-target="pm-egress">
+              <button type="button" class="seg-btn" data-mode="limit">指定限速</button>
+              <button type="button" class="seg-btn" data-mode="unlimited">不限速 (0)</button>
+              <button type="button" class="seg-btn active" data-mode="keep">保持不变</button>
+            </div>
+            <div class="rate-input-wrap hidden" id="pm-egress-wrap">
+              <input type="number" id="pm-egress-val" class="input" min="0" max="10000" step="0.001" placeholder="例如 100" value="100" />
+              <span class="unit-tag">Mb/s</span>
+            </div>
+            <div class="quick-chips-row compact hidden" id="pm-egress-presets" data-preset-for="pm-egress">
+              <button type="button" class="chip" data-mbps="51.2">51.2M</button>
+              <button type="button" class="chip" data-mbps="102.4">102.4M</button>
+              <button type="button" class="chip" data-mbps="204.8">204.8M</button>
+              <button type="button" class="chip" data-mbps="409.6">409.6M</button>
+              <button type="button" class="chip" data-mbps="512">512M</button>
+              <button type="button" class="chip" data-mbps="614.4">614.4M</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="pm-note">备注（可选）</label>
+          <input type="text" id="pm-note" class="input" placeholder="例如：晚间限制客厅上行带宽" />
+        </div>
+
+        <div class="modal-footer">
+          <label class="checkbox-inline">
+            <input type="checkbox" id="pm-enabled" checked />
+            <span>保存后立即启用此策略</span>
+          </label>
+          <div class="footer-btns">
+            <button type="button" class="btn btn-secondary" id="policy-modal-cancel">取消</button>
+            <button type="submit" class="btn btn-primary" id="pm-submit-btn">保存策略</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: Manual Immediate Rate Limit -->
+  <div class="modal-backdrop hidden" id="manual-modal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h2>立即手动下发端口限速</h2>
+        <button class="icon-btn" id="manual-modal-close" aria-label="关闭">&times;</button>
+      </div>
+      <form id="manual-form" class="modal-body">
+        <div class="callout info" id="manual-target-info"></div>
+
+        <!-- Inline Single-Port Speed Chart inside Manual Modal -->
+        <div class="modal-chart-box hidden" id="manual-chart-box">
+          <div class="modal-chart-bar">
+            <div class="modal-chart-title-group">
+              <span class="modal-chart-title">端口历史速率曲线</span>
+              <div class="chart-legend-inline compact">
+                <span class="legend-item"><span class="dot-up"></span>上行</span>
+                <span class="legend-item"><span class="dot-down"></span>下行</span>
+              </div>
+            </div>
+            <div class="chart-controls">
+              <div class="chart-seg" id="mm-chart-mode-group">
+                <button type="button" class="chart-seg-btn" data-mode="hour">1小时</button>
+                <button type="button" class="chart-seg-btn" data-mode="halfday">12小时</button>
+                <button type="button" class="chart-seg-btn active" data-mode="day">24小时</button>
+                <button type="button" class="chart-seg-btn" data-mode="week">7天</button>
+              </div>
+              <div class="chart-seg" id="mm-chart-unit-group">
+                <button type="button" class="chart-seg-btn active" data-unit="KBps">KB/s</button>
+                <button type="button" class="chart-seg-btn" data-unit="Mbps">Mb/s</button>
+              </div>
+            </div>
+          </div>
+          <div class="chart-canvas-wrap compact" id="manual-chart-container">
+            <div class="chart-empty">正在加载端口速率曲线...</div>
+          </div>
+        </div>
+
+        <div class="rate-section-grid single-col">
+          <div class="rate-box">
+            <div class="rate-box-title">入口限速（Ingress）</div>
+            <div class="segmented" data-rate-target="mm-ingress">
+              <button type="button" class="seg-btn active" data-mode="limit">指定限速</button>
+              <button type="button" class="seg-btn" data-mode="unlimited">不限速 (0)</button>
+              <button type="button" class="seg-btn" data-mode="keep">保持不变</button>
+            </div>
+            <div class="rate-input-wrap" id="mm-ingress-wrap">
+              <input type="number" id="mm-ingress-val" class="input" min="0" max="10000" step="0.001" placeholder="例如 614.4" />
+              <span class="unit-tag">Mb/s</span>
+            </div>
+            <div class="quick-chips-row compact" data-preset-for="mm-ingress">
+              <button type="button" class="chip" data-mbps="51.2">51.2M</button>
+              <button type="button" class="chip" data-mbps="102.4">102.4M</button>
+              <button type="button" class="chip" data-mbps="204.8">204.8M</button>
+              <button type="button" class="chip" data-mbps="409.6">409.6M</button>
+              <button type="button" class="chip" data-mbps="512">512M</button>
+              <button type="button" class="chip" data-mbps="614.4">614.4M</button>
+            </div>
+          </div>
+
+          <div class="rate-box">
+            <div class="rate-box-title">出口限速（Egress）</div>
+            <div class="segmented" data-rate-target="mm-egress">
+              <button type="button" class="seg-btn" data-mode="limit">指定限速</button>
+              <button type="button" class="seg-btn" data-mode="unlimited">不限速 (0)</button>
+              <button type="button" class="seg-btn active" data-mode="keep">保持不变</button>
+            </div>
+            <div class="rate-input-wrap hidden" id="mm-egress-wrap">
+              <input type="number" id="mm-egress-val" class="input" min="0" max="10000" step="0.001" placeholder="例如 100" />
+              <span class="unit-tag">Mb/s</span>
+            </div>
+            <div class="quick-chips-row compact hidden" id="mm-egress-presets" data-preset-for="mm-egress">
+              <button type="button" class="chip" data-mbps="51.2">51.2M</button>
+              <button type="button" class="chip" data-mbps="102.4">102.4M</button>
+              <button type="button" class="chip" data-mbps="204.8">204.8M</button>
+              <button type="button" class="chip" data-mbps="409.6">409.6M</button>
+              <button type="button" class="chip" data-mbps="512">512M</button>
+              <button type="button" class="chip" data-mbps="614.4">614.4M</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <span class="muted">将立即写入交换机并记录到执行日志</span>
+          <div class="footer-btns">
+            <button type="button" class="btn btn-secondary" id="manual-modal-cancel">取消</button>
+            <button type="submit" class="btn btn-primary" id="mm-submit-btn">立即下发</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: Add / Edit 802.1Q VLAN -->
+  <div class="modal-backdrop hidden" id="vlan-modal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h2 id="vlan-modal-title">新增 802.1Q VLAN</h2>
+        <button class="icon-btn" id="vlan-modal-close" aria-label="关闭">&times;</button>
+      </div>
+      <form id="vlan-form" class="modal-body">
+        <input type="hidden" id="vm-is-edit" value="0" />
+        <div class="form-row">
+          <div class="form-group flex-1">
+            <label for="vm-vid">VLAN ID (1 - 4094)</label>
+            <input type="number" id="vm-vid" class="input" min="1" max="4094" required placeholder="例如 1001" />
+          </div>
+          <div class="form-group flex-2">
+            <label for="vm-name">VLAN 名称（可选，最多 12 字节）</label>
+            <input type="text" id="vm-name" class="input" maxlength="12" placeholder="例如 mobile / 办公网" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <div class="label-row">
+            <label>端口成员分配 <span class="muted" id="vm-port-summary"></span></label>
+            <div class="mini-actions">
+              <button type="button" class="link-btn" id="vm-all-untag">全部 Untagged</button>
+              <button type="button" class="link-btn" id="vm-all-tag">全部 Tagged</button>
+              <button type="button" class="link-btn" id="vm-all-none">全部清空</button>
+            </div>
+          </div>
+          <div class="vlan-mode-hint">
+            <span>点击端口依次切换状态：</span>
+            <span class="vlan-state-tag st-none">非成员</span> →
+            <span class="vlan-state-tag st-untag">Untagged</span> →
+            <span class="vlan-state-tag st-tag">Tagged</span>
+          </div>
+          <div class="vlan-port-matrix" id="vm-port-matrix"></div>
+        </div>
+
+        <label class="checkbox-inline" id="vm-auto-pvid-row">
+          <input type="checkbox" id="vm-auto-pvid" checked />
+          <span>保存后自动将所选 Untagged 端口的 PVID 同步设为该 VLAN ID</span>
+        </label>
+        <label class="checkbox-inline" id="vm-remove-vlan1-row">
+          <input type="checkbox" id="vm-remove-vlan1" checked />
+          <span>自动将所选 Untagged 端口从默认 VLAN 1 中移出</span>
+        </label>
+
+        <div class="modal-footer">
+          <span class="muted">将直接下发至交换机并记录日志</span>
+          <div class="footer-btns">
+            <button type="button" class="btn btn-secondary" id="vlan-modal-cancel">取消</button>
+            <button type="submit" class="btn btn-primary" id="vm-submit-btn">保存 VLAN</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: Add / Edit Local Direct Switch -->
+  <div class="modal-backdrop hidden" id="local-switch-modal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="local-sw-modal-title">添加本地直连交换机</h2>
+        <button class="icon-btn" id="local-sw-modal-close" aria-label="关闭">&times;</button>
+      </div>
+      <form id="local-sw-form" class="modal-body">
+        <input type="hidden" id="lsw-id" />
+        <div class="form-group">
+          <label for="lsw-name">交换机名称（可选，留空自动识别）</label>
+          <input type="text" id="lsw-name" class="input" placeholder="例如：TL-SG2024D家里 或 机房核心交换机" />
+        </div>
+        <div class="form-group">
+          <label for="lsw-host">局域网 IP 或访问地址</label>
+          <input type="text" id="lsw-host" class="input" required placeholder="例如 192.168.100.253 或 https://ct.example.org" />
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="lsw-username">管理员账号</label>
+            <input type="text" id="lsw-username" class="input" value="admin" required />
+          </div>
+          <div class="form-group">
+            <label for="lsw-password">登录密码 <span class="muted" id="lsw-pwd-hint"></span></label>
+            <input type="password" id="lsw-password" class="input" placeholder="交换机 Web 管理密码" autocomplete="new-password" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="lsw-protocol">通信协议</label>
+          <select id="lsw-protocol" class="input">
+            <option value="auto">自动识别（推荐）</option>
+            <option value="easySmart">Easy Smart 经典 Web (TL-SG2024D / SG108E / SG1024DE 等)</option>
+            <option value="slpLocal">新版 SLP JSON Web (TL-SH1xxx / TL-ST1xxx / TL-SE2xxx 等)</option>
+          </select>
+        </div>
+
+        <div id="lsw-test-result" class="callout hidden"></div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="btn-test-local-sw">测试连接</button>
+          <div class="footer-btns">
+            <button type="button" class="btn btn-secondary" id="local-sw-modal-cancel">取消</button>
+            <button type="submit" class="btn btn-primary" id="lsw-submit-btn">保存交换机</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="/app.js?v=14"></script>
+</body>
+</html>

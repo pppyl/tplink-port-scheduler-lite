@@ -1,0 +1,13 @@
+{
+  "name": "tplink-port-scheduler",
+  "version": "1.1.0",
+  "description": "TP-LINK 商用云平台交换机端口定时限速管理系统",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "pack": "powershell -ExecutionPolicy Bypass -File scripts/pack-portable.ps1"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
