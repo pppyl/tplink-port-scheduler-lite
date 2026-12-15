@@ -768,6 +768,20 @@ body {
 }
 
 /* Time Badge & Pills */
+.policy-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  max-width: 100%;
+}
+.policy-times:hover .time-badge { text-decoration: underline; text-underline-offset: 3px; }
+.policy-times .time-badge:not(:only-child) { font-size: 15px; }
+.policy-times .time-badge:not(:only-child, .is-next) { color: var(--text-secondary); font-weight: 500; }
+
 .time-badge {
   display: inline-block;
   font-size: 18px;
@@ -919,7 +933,7 @@ body {
   }
   .policy-row + .policy-row { border-top: 1px solid var(--border); }
   .data-table .policy-row td { padding: 0; border: 0; overflow-wrap: anywhere; }
-  .policy-time { grid-area: time; }
+  .policy-time { grid-area: time; max-width: 112px; }
   .policy-name { grid-area: name; }
   .policy-status { grid-area: status; }
   .policy-targets { grid-area: targets; }
@@ -1698,6 +1712,74 @@ body {
   color: var(--primary);
   background: var(--primary-soft);
 }
+
+/* Multiple daily triggers */
+.time-chips, .time-entry, .schedule-controls, .schedule-periods {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.time-chip, .time-add {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border: 1px solid #bfdbfe;
+  border-radius: 7px;
+}
+
+.time-chip button, .time-add {
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.time-chip button {
+  color: inherit;
+  background: transparent;
+  padding: 6px 4px 6px 9px;
+  border: 0;
+  border-radius: 6px;
+  min-height: 32px;
+}
+
+.time-chip button[data-remove] { font-size: 17px; padding: 3px 8px 3px 4px; }
+.time-chip button:hover { background: #dbeafe; }
+.time-add { padding: 5px 10px; background: var(--surface); border-style: dashed; }
+.time-add:hover { border-color: var(--primary); background: var(--primary-soft); }
+.time-entry { margin-top: 7px; }
+.time-entry .input { width: 118px; padding: 5px 8px; }
+.time-error:not(:empty) { margin-top: 4px; }
+#pm-quick-times .chip:disabled { background: var(--primary-soft); color: var(--primary); border-color: #bfdbfe; cursor: default; }
+
+.schedule-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.2fr) minmax(88px, .72fr) minmax(0, 2.6fr);
+  align-items: center;
+  gap: 8px 14px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.schedule-row > .pill { justify-self: start; max-width: 100%; white-space: normal; }
+.schedule-heading { font-size: 12px; color: var(--text-muted); padding: 0 0 8px; }
+.schedule-preview { font-size: 13px; }
+.schedule-controls .input { width: auto; font-size: 12px; padding: 5px 8px; }
+.schedule-track { display: flex; height: 10px; border-radius: 6px; margin-top: 14px; overflow: hidden; }
+.schedule-ticks { display: flex; justify-content: space-between; margin-top: 4px; }
+.schedule-periods { margin-top: 10px; gap: 6px 20px; }
+.schedule-period { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.schedule-period i { width: 9px; height: 9px; border-radius: 3px; }
+.schedule-repeats, #schedule-chart > .muted:only-child { margin-top: 10px; }
+.slot-limit { background: #efa63b; }
+.slot-unlimited { background: var(--success); }
+#schedule-error { margin: 0; }
+.log-trigger .muted { font-size: 11px; margin-top: 3px; white-space: nowrap; }
 
 /* Days Picker */
 .days-picker {
@@ -2780,9 +2862,14 @@ body:has(#policy-modal:not(.hidden)) .toast-container {
   #network-settings-card .settings-card-head { flex-wrap: wrap; }
   .net-field { padding: 12px; }
   .net-actions .btn { padding: 9px 12px; }
-  #policy-modal { padding: 8px; }
-  #policy-modal .modal { max-height: 96dvh; }
-  #policy-modal .modal-header, .policy-form .modal-body, .policy-form .modal-footer { padding: 12px; }
+  #policy-modal, #schedule-modal { padding: 8px; }
+  #policy-modal .modal, #schedule-modal .modal { max-height: 96dvh; }
+  #policy-modal .modal-header, #schedule-modal .modal-header, .policy-form .modal-body, .policy-form .modal-footer { padding: 12px; }
+  .schedule-heading { display: none; }
+  .schedule-row { grid-template-columns: 1fr auto; }
+  .schedule-editor { grid-column: 1 / -1; }
+  .schedule-controls .input { padding: 6px; }
+  .policy-form .form-row > .form-group:has(#pm-times) { flex-basis: 100%; }
   #pm-uniform { grid-template-columns: 1fr; }
   .port-picker-grid { --columns: 6; }
   .policy-form .footer-btns { margin-left: auto; }

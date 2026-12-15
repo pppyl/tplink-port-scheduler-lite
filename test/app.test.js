@@ -49,7 +49,7 @@ test('HTTP API and scheduler use the same SLP write units with local device data
   const { api, url, writes, store } = await fixture(t);
   for (const file of ['/', '/app.js', '/rateLimits.js', '/policyRates.js', '/policyDisplay.js', '/ports.js',
     '/rateControls.js', '/display.js', '/speedChart.js', '/networkSettings.js', '/networkAddresses.js', '/serviceRestart.js',
-    '/webUnlock.js']) {
+    '/webUnlock.js', '/schedule.js', '/timeEditor.js']) {
     const response = await fetch(url + file);
     assert.equal(response.status, 200);
     await response.text();
@@ -57,6 +57,7 @@ test('HTTP API and scheduler use the same SLP write units with local device data
   const status = await api('status');
   assert.equal(status.kbpsPerMbps, 1024);
   assert.equal(status.supportsPortRates, true);
+  assert.equal(status.supportsTriggerTimes, true);
   assert.equal(status.schedulerRunning, false);
   const { switch: sw } = await api('local-switches', 'POST', {
     host: 'mock.invalid', skipVerify: true, name: 'Test',
@@ -84,6 +85,50 @@ test('HTTP API and scheduler use the same SLP write units with local device data
   await api('local-switches/' + sw.id, 'DELETE');
   assert.deepEqual(store.getPortComments(sw.deviceIndex), {});
   assert.equal(store.getPolicy(policy.id).enabled, false);
+});
+
+test('multi-time API roundtrip, conflicts, bulk changes and rollback leave device settings untouched', async (t) => {
+  const { api, store, writes } = await fixture(t);
+  const { deviceIndex } = store.addLocalSwitch({ host: 'mock.invalid' });
+  const day = { name: '白天', triggerTime: '00:02', deviceIndex, ports: [1, 2], ingress: { mode: 'limit', mbps: 100 } };
+  const peak = { name: '晚高峰', deviceIndex, ports: [1, 2], ingress: { mode: 'unlimited' }, triggerTimes: ['17:30', '12:00', '12:00'] };
+  const a = (await api('policies', 'POST', day, 201)).policy;
+  const b = (await api('policies', 'POST', peak, 201)).policy;
+  assert.deepEqual(a.triggerTimes, ['00:02']);
+  assert.deepEqual(b.triggerTimes, ['12:00', '17:30']);
+  assert.equal(b.triggerTime, '12:00');
+  assert.ok(b.triggerTimes.includes(b.nextTriggerTime));
+  assert.deepEqual((await api('policies')).policies[1].triggerTimes, b.triggerTimes);
+  const path = 'policies/' + a.id;
+  await api(path, 'PUT', { triggerTimes: [] }, 400);
+  await api(path, 'PUT', { triggerTimes: ['00:02', '17:30'] }, 409);
+  await api('policies', 'POST', { ...day, triggerTime: '12:00' }, 409);
+  const editA = { id: a.id, revision: 0, triggerTimes: ['00:02', '12:00'] };
+  const editB = { id: b.id, revision: 0, triggerTimes: ['17:30'] };
+  const save = async (edits, code) => api('policy-times', 'PUT', { edits }, code);
+  const original = fs.readFileSync(store.filePath, 'utf8');
+  await save([editA], 409);
+  await save([editA, { ...editB, revision: 2 }], 409);
+  await save([editA, editA], 400);
+  await save([editA, { ...editB, triggerTimes: ['1:00'] }], 400);
+  assert.equal(fs.readFileSync(store.filePath, 'utf8'), original);
+  const persist = store._writeSync.bind(store);
+  store._writeSync = () => { throw new Error('disk full'); };
+  await save([editA, editB], 500);
+  assert.deepEqual(store.getPolicy(b.id).triggerTimes, b.triggerTimes);
+  store._writeSync = persist;
+  const updated = (await save([editA, editB], 200)).policies;
+  assert.deepEqual(updated.map((p) => p.triggerTimes), [editA.triggerTimes, editB.triggerTimes]);
+  assert.equal(updated[0].revision, 1);
+  assert.equal(updated[1].ingress.mode, 'unlimited');
+  assert.deepEqual(new Store(store.filePath).getPolicy(a.id).triggerTimes, editA.triggerTimes);
+  const clone = (await api(path + '/clone', 'POST', {}, 201)).policy;
+  assert.equal(clone.enabled, false);
+  assert.deepEqual(clone.triggerTimes, editA.triggerTimes);
+  await api('policies/' + clone.id, 'PUT', { enabled: false, triggerTimes: ['17:30'] });
+  await api('policies/' + clone.id + '/toggle', 'PATCH', { enabled: true }, 409);
+  assert.equal(store.getPolicy(clone.id).enabled, false);
+  assert.equal(writes.length, 0);
 });
 
 test('the unlock API issues a countdown, preserves it on refresh and skips verification during the wait', async (t) => {

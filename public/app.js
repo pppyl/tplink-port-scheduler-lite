@@ -8,6 +8,8 @@ import { bindSegmentedControls, createPolicyRateEditor, getRateControl, setRateC
 import { createNetworkSettings } from './networkSettings.js';
 import { createServiceRestart } from './serviceRestart.js';
 import { createWebUnlock } from './webUnlock.js';
+import { policyTimes, scheduleConflict } from './schedule.js';
+import { createTimeEditor, createScheduleDialog } from './timeEditor.js';
 
 // Keep slow responses from overwriting a newer view or a completed edit.
 const requests = new Map();
@@ -57,6 +59,9 @@ const DAY_LABELS = { 0: '周日', 1: '周一', 2: '周二', 3: '周三', 4: '周
 
 // ---------- API Helper ----------
 async function api(url, options = {}) {
+  if ((options.body?.triggerTimes || url === '/api/policy-times') && !state.status?.supportsTriggerTimes) {
+    throw new Error('服务端尚未加载多时间设置，请先在系统设置中重启服务');
+  }
   if (options.body?.portRates && !state.status?.supportsPortRates) {
     throw new Error('当前服务端不支持按端口限速，请重启服务并刷新页面');
   }
@@ -1033,7 +1038,7 @@ function renderPolicies() {
     if (devFilter && p.deviceIndex !== devFilter) return false;
     if (keyword) {
       const displayName = deviceNameMap.get(p.deviceIndex) || p.deviceName;
-      const hay = `${p.name} ${displayName} ${p.ports.join(',')} ${p.triggerTime} ${p.note || ''}`.toLowerCase();
+      const hay = `${p.name} ${displayName} ${p.ports.join(',')} ${policyTimes(p).join(' ')} ${p.note || ''}`.toLowerCase();
       if (!hay.includes(keyword)) return false;
     }
     return true;
@@ -1067,7 +1072,9 @@ function renderPolicies() {
       return `
         <tr class="policy-row">
           <td class="policy-time">
-            <div class="time-badge">${escHtml(p.triggerTime)}</div>
+            <button type="button" class="policy-times" data-id="${escHtml(p.id)}" title="调整触发时间并预览限速时段">
+              ${policyTimes(p).map((time) => `<span class="time-badge${time === p.nextTriggerTime ? ' is-next' : ''}">${escHtml(time)}</span>`).join('')}
+            </button>
             <div class="days-sub">${escHtml(formatDays(p.daysOfWeek))}</div>
           </td>
           <td class="policy-name">
@@ -1089,7 +1096,7 @@ function renderPolicies() {
           <td class="policy-actions">
             <div class="row-actions">
               <button class="btn btn-secondary btn-xs btn-policy-run" data-id="${escHtml(p.id)}">立即执行</button>
-              <button class="btn btn-ghost btn-xs btn-policy-clone" data-id="${escHtml(p.id)}" title="复制一条策略方便配置第二时间点">复制</button>
+              <button class="btn btn-ghost btn-xs btn-policy-clone" data-id="${escHtml(p.id)}" title="复制策略以设置不同的限速或生效周期">复制</button>
               <button class="btn btn-ghost btn-xs btn-policy-edit" data-id="${escHtml(p.id)}">编辑</button>
               <button class="btn btn-ghost btn-xs btn-policy-del" style="color:var(--danger);" data-id="${escHtml(p.id)}">删除</button>
             </div>
@@ -1098,6 +1105,11 @@ function renderPolicies() {
       `;
     })
     .join('');
+
+  tbody.querySelectorAll('.policy-times').forEach((btn) => {
+    btn.onclick = () => openSchedule(visible.get(btn.dataset.id), state.policies,
+      new Date(Date.now() + state.serverTimeOffsetMs).getDay());
+  });
 
   tbody.querySelectorAll('.policy-toggle').forEach((el) => {
     el.addEventListener('change', async () => {
@@ -1143,7 +1155,7 @@ function renderPolicies() {
       const policy = visible.get(btn.dataset.id);
       const sources = policy.mergeSources;
       const preview = sources.map(({ id }) => describePortRates(visible.get(id))).join('\n');
-      const when = `${formatDays(policy.daysOfWeek)} ${policy.triggerTime}`;
+      const when = `${formatDays(policy.daysOfWeek)} ${policyTimes(policy).join('、')}`;
       if (!confirm(`将【${policy.deviceName}】的 ${sources.length} 条“${policy.name}”策略合并为 1 条？\n${when}\n\n${preview}\n\n合并后只保留一条策略，历史执行日志仍可查看。`)) return;
       btn.disabled = true;
       try {
@@ -1164,7 +1176,7 @@ function renderPolicies() {
         const data = await api(`/api/policies/${encodeURIComponent(btn.dataset.id)}/clone`, {
           method: 'POST', body: { revision: visible.get(btn.dataset.id).revision ?? 0 },
         });
-        toast('已复制策略，请修改时间或限速值', 'success');
+        toast('副本已暂停，确认时间和限速后可勾选启用', 'success');
         await loadPolicies();
         openPolicyModal(data.policy);
       } catch (err) {
@@ -1199,6 +1211,10 @@ function renderPolicies() {
 
 // ---------- Policy Modal ----------
 const policyRates = createPolicyRateEditor();
+const policyTimeEditor = createTimeEditor(document.getElementById('pm-times'), {
+  quickRow: document.getElementById('pm-quick-times'),
+});
+const openSchedule = createScheduleDialog({ api, toast, reload: loadPolicies, formatDays });
 
 function policyPortIds(devId) {
   const cached = state.devicePortsMap.get(devId);
@@ -1268,7 +1284,7 @@ async function openPolicyModal(policy = null, prefill = null) {
   document.getElementById('pm-id').value = policy?.id || '';
   state.modalRevision = policy?.revision ?? 0;
   document.getElementById('pm-name').value = policy?.name || '';
-  document.getElementById('pm-time').value = policy?.triggerTime || '19:00';
+  policyTimeEditor.reset(policy ? policyTimes(policy) : []);
   document.getElementById('pm-note').value = policy?.note || '';
   document.getElementById('pm-enabled').checked = policy ? Boolean(policy.enabled) : true;
 
@@ -1295,6 +1311,8 @@ function closePolicyModal() {
 async function handlePolicySubmit(e) {
   e.preventDefault();
   const id = document.getElementById('pm-id').value;
+  const triggerTimes = policyTimeEditor.read();
+  if (!triggerTimes) return;
   const deviceIndex = document.getElementById('pm-device').value;
   const dev = state.devices.find((d) => d.deviceIndex === deviceIndex);
   if (!dev) {
@@ -1330,7 +1348,7 @@ async function handlePolicySubmit(e) {
   const payload = {
     ...(id ? { revision: state.modalRevision } : {}),
     name: document.getElementById('pm-name').value.trim(),
-    triggerTime: document.getElementById('pm-time').value,
+    triggerTimes,
     daysOfWeek,
     projectId: dev.projectId,
     deviceIndex: dev.deviceIndex,
@@ -1340,6 +1358,8 @@ async function handlePolicySubmit(e) {
     enabled: document.getElementById('pm-enabled').checked,
   };
 
+  const conflict = scheduleConflict({ ...payload, id }, state.policies);
+  if (conflict) return toast(conflict, 'error', 5000);
   const btn = document.getElementById('pm-submit-btn');
   btn.disabled = true;
   try {
@@ -1602,7 +1622,9 @@ function renderLogs() {
       return `
         <tr class="log-row">
           <td class="log-time">${formatTimeShort(l.timestamp)}</td>
-          <td class="log-trigger"><span class="pill pill-keep">${escHtml(triggerLabels[l.triggerType] || l.triggerType)}</span></td>
+          <td class="log-trigger"><span class="pill pill-keep">${escHtml(triggerLabels[l.triggerType] || l.triggerType)}</span>
+            ${l.scheduledFor ? `<div class="muted" title="${escHtml(l.scheduledFor)}">计划 ${escHtml(l.scheduledFor.slice(-5))}</div>` : ''}
+          </td>
           <td class="log-name">${escHtml(l.policyName || '手动限速')}</td>
           <td class="log-detail" colspan="2">
             ${changed && summary ? `<div class="log-summary">${escHtml(summary)}</div>` : ''}
@@ -1901,13 +1923,6 @@ function bindEvents() {
   document.getElementById('pm-clear-ports').addEventListener('click', () => {
     state.modalSelectedPorts.clear();
     renderModalPortGrid();
-  });
-
-  // Quick time chips
-  document.querySelectorAll('.chip[data-time]').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      document.getElementById('pm-time').value = chip.dataset.time;
-    });
   });
 
   // Days presets
@@ -2729,7 +2744,12 @@ async function init() {
   setInterval(tickClock, 1000);
   setInterval(() => {
     if (!document.getElementById('web-auth-screen').classList.contains('hidden')) return;
-    loadStatus();
+    const now = Date.now() + state.serverTimeOffsetMs;
+    if (state.view === 'policies' && state.policies.some((p) => p.nextRunAt && Date.parse(p.nextRunAt) <= now)) {
+      loadPolicies();
+    } else {
+      loadStatus();
+    }
   }, 15000);
 
   const wa = await loadWebAuthStatus();

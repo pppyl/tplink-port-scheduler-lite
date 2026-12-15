@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TP-LINK 交换机统一控制台（商云 + 本地直连）</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M6 12h20v9H6z' fill='white'/%3E%3Cpath stroke='%232563eb' stroke-width='3' d='M10 15v4m6-4v4m6-4v4'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/styles.css?v=21" />
+  <link rel="stylesheet" href="/styles.css?v=22" />
 </head>
 <body>
   <!-- Website Access Password Gate (Password-Only, No Username) -->
@@ -203,7 +203,7 @@
         <header class="page-header">
           <div>
             <h1>每日定时限速策略</h1>
-            <p class="subtitle">同一时间可为多个端口分别限速。需要在其他时间恢复不限速时，可复制策略并调整时间。</p>
+            <p class="subtitle">一条策略可以设置多个触发时间。点击列表中的时间，可一起调整同一设备的策略并预览限速时段。</p>
           </div>
           <div class="header-actions">
             <button class="btn btn-secondary" id="btn-sync-devices-top">同步云端设备</button>
@@ -236,7 +236,7 @@
             <select id="policy-filter-device" class="input select-sm">
               <option value="">全部设备</option>
             </select>
-            <input type="text" id="policy-search" class="input input-sm" placeholder="搜索策略名称、端口号..." />
+            <input type="text" id="policy-search" class="input input-sm" placeholder="搜索策略、端口或时间" />
           </div>
           <div class="toolbar-right">
             <span class="refresh-stamp" id="policies-refresh-stamp"></span>
@@ -691,12 +691,51 @@
               <li><strong>单 Web 会话限制：</strong>TP-LINK 商用云默认限制同一账号 Web 端同时仅允许 <code>1</code> 个在线会话。本服务在后台自动维护会话，并在被官方网页挤下线后自动重新登录，不会漏掉定时任务。</li>
               <li><strong>建议（可选）：</strong>若您需要频繁在浏览器中同时打开官方商云后台，建议在商云后台创建一个有设备管理权限的<strong>子账号</strong>专供本定时网站使用。</li>
               <li><strong>读写前保护：</strong>每次下发限速前，系统会自动读取端口当前的开启状态、速率/双工模式等参数并原样保留，仅修改您指定的入口/出口限速值。</li>
-              <li><strong>无结束时间设计：</strong>每条策略只在设定的每日时间点下发一次目标限速。例如设置 <code>19:00 限速 600 Mbps</code>，再复制一条设置 <code>00:00 不限速</code> 即可灵活分段控制。</li>
+              <li><strong>每日触发时间</strong> 同一条策略可在多个时间点重复下发。限速持续到下一次修改。需要恢复原速率时，给对应的恢复策略添加时间。</li>
             </ul>
           </div>
         </div>
       </section>
     </main>
+  </div>
+
+  <div class="modal-backdrop hidden" id="schedule-modal" role="dialog" aria-modal="true" aria-labelledby="schedule-title">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="schedule-title">每日触发时间</h2>
+          <div class="muted" id="schedule-device"></div>
+        </div>
+        <button type="button" class="icon-btn" data-close-schedule aria-label="关闭">&times;</button>
+      </div>
+      <form id="schedule-form" class="policy-form">
+        <div class="modal-body">
+          <div id="schedule-rows"></div>
+          <div class="callout error hidden" role="alert" id="schedule-error"></div>
+          <section class="schedule-preview">
+            <div class="label-row">
+              <strong>限速时段预览</strong>
+              <div class="schedule-controls">
+                <select class="input" id="schedule-port" aria-label="预览端口"></select>
+                <select class="input" id="schedule-day" aria-label="预览星期"></select>
+                <select class="input" id="schedule-direction" aria-label="预览方向">
+                  <option value="ingress">入口</option>
+                  <option value="egress">出口</option>
+                </select>
+              </div>
+            </div>
+            <div id="schedule-chart" aria-live="polite"></div>
+          </section>
+        </div>
+        <div class="modal-footer">
+          <span class="muted" id="schedule-summary" aria-live="polite"></span>
+          <div class="footer-btns">
+            <button type="button" class="btn btn-secondary" data-close-schedule>取消</button>
+            <button type="submit" class="btn btn-primary" id="schedule-save">保存时间</button>
+          </div>
+        </div>
+      </form>
+    </div>
   </div>
 
   <!-- MODAL: Create / Edit Policy -->
@@ -711,27 +750,17 @@
           <input type="hidden" id="pm-id" />
 
           <div class="form-row">
-            <div class="form-group flex-2">
+            <div class="form-group flex-1">
               <label for="pm-name">策略名称</label>
               <input type="text" id="pm-name" class="input" required placeholder="例如：白天限速" />
             </div>
-            <div class="form-group flex-1">
-              <label for="pm-time">每日触发时间（24小时制）</label>
-              <input type="time" id="pm-time" class="input" required value="19:00" />
+            <div class="form-group flex-2">
+              <label id="pm-time-label">每日触发时间（可多选）</label>
+              <div id="pm-times" role="group" aria-labelledby="pm-time-label"></div>
             </div>
           </div>
 
-          <div class="quick-chips-row">
-            <span class="chip-label">快捷时间：</span>
-            <button type="button" class="chip" data-time="00:00">00:00</button>
-            <button type="button" class="chip" data-time="07:00">07:00</button>
-            <button type="button" class="chip" data-time="08:00">08:00</button>
-            <button type="button" class="chip" data-time="12:00">12:00</button>
-            <button type="button" class="chip" data-time="18:00">18:00</button>
-            <button type="button" class="chip" data-time="19:00">19:00</button>
-            <button type="button" class="chip" data-time="22:00">22:00</button>
-            <button type="button" class="chip" data-time="23:00">23:00</button>
-          </div>
+          <div class="quick-chips-row" id="pm-quick-times"></div>
 
           <div class="form-group">
             <div class="label-row">
@@ -1034,6 +1063,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script type="module" src="/app.js?v=22"></script>
+  <script type="module" src="/app.js?v=23"></script>
 </body>
 </html>

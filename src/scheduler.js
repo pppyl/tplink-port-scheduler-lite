@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { describePortRates, formatRateSummary } from '../public/policyRates.js';
+import { hasTriggered, policyTimes } from '../public/schedule.js';
 
 export { formatRateSummary };
 
@@ -28,30 +29,32 @@ export function computeNextRun(policy, now = new Date()) {
   if (!policy.enabled || !Array.isArray(policy.daysOfWeek) || policy.daysOfWeek.length === 0) {
     return null;
   }
-  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(policy.triggerTime)) return null;
-  const [hStr, mStr] = policy.triggerTime.split(':');
-  const targetH = Number(hStr);
-  const targetM = Number(mStr);
-  if (!Number.isInteger(targetH) || !Number.isInteger(targetM)) return null;
+  const times = policyTimes(policy);
+  if (!Array.isArray(times)) return null;
+  const ordered = [...new Set(times)].filter((t) => typeof t === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t)).sort();
 
   for (let offsetDays = 0; offsetDays <= 7; offsetDays++) {
-    const candidate = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate() + offsetDays,
-      targetH,
-      targetM,
-      0,
-      0
-    );
-    // In daylight-saving gaps Date can normalize a nonexistent local time.
-    if (candidate.getHours() !== targetH || candidate.getMinutes() !== targetM) continue;
-    if (!policy.daysOfWeek.includes(candidate.getDay())) continue;
-    if (candidate.getTime() + 60000 <= now.getTime()) continue;
-    if (policy.lastTriggeredKey === getLocalMinuteInfo(candidate).minuteKey) continue;
-    return candidate.toISOString();
+    if (!policy.daysOfWeek.includes((now.getDay() + offsetDays) % 7)) continue;
+    for (const time of ordered) {
+      const [hour, minute] = time.split(':').map(Number);
+      const candidate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays, hour, minute);
+      // In daylight-saving gaps Date can normalize a nonexistent local time.
+      if (candidate.getHours() !== hour || candidate.getMinutes() !== minute) continue;
+      if (candidate.getTime() + 60000 <= now.getTime()) continue;
+      if (hasTriggered(policy, getLocalMinuteInfo(candidate).minuteKey)) continue;
+      return candidate.toISOString();
+    }
   }
   return null;
+}
+
+export function scheduleInfo(policy, now = new Date()) {
+  const nextRunAt = computeNextRun(policy, now);
+  return {
+    triggerTimes: policyTimes(policy),
+    nextRunAt,
+    nextTriggerTime: nextRunAt ? getLocalMinuteInfo(new Date(nextRunAt)).hhmm : null,
+  };
 }
 
 export class PortScheduler {
@@ -88,25 +91,31 @@ export class PortScheduler {
   tick(now = new Date()) {
     const minute = getLocalMinuteInfo(now);
     for (const id of this.store.duePolicyIds(minute)) {
-      if (this.active.has(id)) continue;
-      this.store.patchPolicyRuntime(id, { lastTriggeredKey: minute.minuteKey });
-      this.enqueuePolicyExecution(id).catch((err) => {
+      const p = this.store.getPolicy(id);
+      const date = minute.minuteKey.slice(0, 10);
+      const today = (p.triggeredKeys ?? [p.lastTriggeredKey]).filter((key) => key?.startsWith(date));
+      this.store.patchPolicyRuntime(id, { lastTriggeredKey: minute.minuteKey, triggeredKeys: [...today, minute.minuteKey] });
+      this.enqueuePolicyExecution(id, 'schedule', minute.minuteKey).catch((err) => {
         console.error('[Scheduler] 定时任务异常', id, err.message);
       });
     }
   }
 
-  enqueuePolicyExecution(policyId, triggerType = 'schedule') {
-    if (this.active.has(policyId)) return this.active.get(policyId);
+  enqueuePolicyExecution(policyId, triggerType = 'schedule', scheduledFor = null) {
+    // A later scheduled minute must queue behind a slow earlier one. Manual
+    // double-clicks can still share the existing result.
+    if (!scheduledFor && this.active.has(policyId)) return this.active.get(policyId);
     const policy = this.store.getPolicy(policyId);
     if (!policy) return Promise.reject(new Error('策略不存在'));
-    const task = this.devices.enqueue(policy.deviceIndex, () => this.execute(policy, triggerType))
-      .finally(() => this.active.delete(policyId));
+    const task = this.devices.enqueue(policy.deviceIndex, () => this.execute(policy, triggerType, scheduledFor))
+      .finally(() => {
+        if (this.active.get(policyId) === task) this.active.delete(policyId);
+      });
     this.active.set(policyId, task);
     return task;
   }
 
-  async execute(policy, triggerType) {
+  async execute(policy, triggerType, scheduledFor) {
     const scheduled = triggerType === 'schedule';
     const cfg = this.store.getConfig();
     const maxRetries = scheduled ? Math.max(0, Math.min(5, Math.trunc(Number(cfg.retryCount) || 0))) : 0;
@@ -120,7 +129,7 @@ export class PortScheduler {
     const currentPolicy = () => {
       const current = this.store.getPolicy(policy.id);
       return current && current.revision === policy.revision && current.updatedAt === policy.updatedAt
-        && (!scheduled || (current.enabled && current.lastTriggeredKey === policy.lastTriggeredKey));
+        && (!scheduled || current.enabled);
     };
 
     while (attempts <= maxRetries) {
@@ -147,7 +156,7 @@ export class PortScheduler {
     const log = this.store.recordPolicyRun(currentPolicy() ? policy.id : null, {
       lastRunAt: new Date().toISOString(), lastRunStatus: status, lastRunSummary: summary,
     }, {
-      triggerType, policyId: policy.id, policyName: policy.name, deviceIndex: policy.deviceIndex,
+      triggerType, scheduledFor, policyId: policy.id, policyName: policy.name, deviceIndex: policy.deviceIndex,
       deviceName: policy.deviceName, ports: policy.ports,
       ...(policy.portRates ? { portRates: policy.portRates } : { ingress: policy.ingress, egress: policy.egress }),
       status, attempts, durationMs: Date.now() - start, changes: result?.changes ?? [], error,

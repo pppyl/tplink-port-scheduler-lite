@@ -1,5 +1,6 @@
 import { sendJson, readJsonBody } from '../http.js';
-import { computeNextRun, getLocalMinuteInfo } from '../scheduler.js';
+import { scheduleInfo, getLocalMinuteInfo } from '../scheduler.js';
+import { hasTriggered } from '../../public/schedule.js';
 import { findMergeGroups } from '../policy.js';
 
 export async function policies({ req, res, method, pathname, searchParams }, { store, scheduler }) {
@@ -10,10 +11,16 @@ export async function policies({ req, res, method, pathname, searchParams }, { s
     const groups = findMergeGroups(list);
     const policies = list.map((p) => ({
       ...p,
-      nextRunAt: computeNextRun(p, now),
+      ...scheduleInfo(p, now),
       mergeSources: groups.get(p.id)?.map((item) => ({ id: item.id, revision: item.revision ?? 0 })),
     }));
     return sendJson(res, 200, { policies });
+  }
+
+  if (method === 'PUT' && pathname === '/api/policy-times') {
+    const { edits } = await readJsonBody(req);
+    const updated = store.updatePolicyTimes(edits);
+    return sendJson(res, 200, { policies: updated.map((p) => ({ ...p, ...scheduleInfo(p) })) });
   }
 
   // Recompute the exact group after confirmation. Do not trust a stale preview
@@ -28,12 +35,12 @@ export async function policies({ req, res, method, pathname, searchParams }, { s
       return sendJson(res, 409, { error: '策略已变更或不符合合并条件，请刷新列表后重试' });
     }
     const { minuteKey } = getLocalMinuteInfo();
-    const triggered = group.filter((p) => p.lastTriggeredKey === minuteKey).length;
+    const triggered = group.filter((p) => hasTriggered(p, minuteKey)).length;
     if (group.some((p) => scheduler.active.has(p.id)) || (triggered && triggered !== group.length)) {
       return sendJson(res, 409, { error: '策略正在执行或本分钟已部分触发，请稍后重试' });
     }
     const policy = store.mergePolicies(group);
-    return sendJson(res, 200, { policy: { ...policy, nextRunAt: computeNextRun(policy) } });
+    return sendJson(res, 200, { policy: { ...policy, ...scheduleInfo(policy) } });
   }
 
   // POST /api/policies
@@ -41,7 +48,7 @@ export async function policies({ req, res, method, pathname, searchParams }, { s
     const body = await readJsonBody(req);
     const policy = store.createPolicy(body);
     return sendJson(res, 201, {
-      policy: { ...policy, nextRunAt: computeNextRun(policy) },
+      policy: { ...policy, ...scheduleInfo(policy) },
     });
   }
 
@@ -78,7 +85,7 @@ export async function policies({ req, res, method, pathname, searchParams }, { s
     }
     if (policy) {
       return sendJson(res, action === 'clone' ? 201 : 200, {
-        policy: { ...policy, nextRunAt: computeNextRun(policy) },
+        policy: { ...policy, ...scheduleInfo(policy) },
       });
     }
   }

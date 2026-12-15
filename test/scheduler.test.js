@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../src/store.js';
 import { DeviceService } from '../src/deviceService.js';
-import { PortScheduler, computeNextRun, getLocalMinuteInfo } from '../src/scheduler.js';
+import { PortScheduler, computeNextRun, getLocalMinuteInfo, scheduleInfo } from '../src/scheduler.js';
 import { findMergeGroups } from '../src/policy.js';
+import { normalizeTimes, policyTimes, previewDay, scheduleConflict } from '../public/schedule.js';
 
 const date = new Date(2026, 11, 14, 17, 30, 15);
 const input = {
@@ -191,4 +192,102 @@ test('a merged policy already triggered this minute is not repeated on restart',
   assert.equal(calls, 2);
   assert.equal(reloaded.logCount, 2);
   assert.equal(reloaded.getPolicy(policy.id).portRates[2].ingress.mbps, 6);
+});
+
+test('time lists sort, deduplicate, reject invalid entries, and preserve single-time clients', (t) => {
+  for (const bad of [[], null, {}, '12:00', [''], [1200], ['1:00'], ['24:00'], ['12:00', '17:60']]) {
+    assert.throws(() => normalizeTimes(bad));
+  }
+  assert.deepEqual(normalizeTimes(['17:30', '12:00', '12:00']), ['12:00', '17:30']);
+  const { store, policy } = setup(t);
+  assert.deepEqual(policyTimes(policy), ['17:30']);
+  const multi = store.updatePolicy(policy.id, { triggerTimes: ['17:30', '12:00'] });
+  assert.equal(multi.triggerTime, '12:00');
+  assert.deepEqual(store.updatePolicy(policy.id, { name: 'late' }).triggerTimes, ['12:00', '17:30']);
+  assert.throws(() => store.updatePolicy(policy.id, { triggerTime: '12:00' }), /多个时间/);
+  assert.deepEqual(policyTimes(store.updatePolicy(policy.id, { triggerTimes: ['18:45'] })), ['18:45']);
+  assert.equal(store.updatePolicy(policy.id, { triggerTime: '19:00' }).triggerTime, '19:00');
+});
+
+test('noon and evening run separately, even across restarts, edits and repeated ticks', async (t) => {
+  const noon = new Date(2026, 11, 14, 12, 0, 30);
+  let calls = 0;
+  const { store, policy, scheduler, devices } = setup(t, async () => {
+    calls++;
+    return { appliedCount: 1, changes: [] };
+  });
+  const updated = store.updatePolicy(policy.id, { triggerTimes: ['17:30', '12:00', '12:00'] });
+  assert.equal(scheduleInfo(updated, noon).nextTriggerTime, '12:00');
+  scheduler.tick(noon);
+  scheduler.tick(noon);
+  await devices.drain();
+  const loaded = new Store(store.filePath);
+  const restarted = new PortScheduler(loaded, devices);
+  const edited = loaded.updatePolicy(policy.id, { triggerTimes: ['09:00', '12:00', '17:30'] });
+  assert.equal(scheduleInfo(edited, noon).nextTriggerTime, '17:30');
+  assert.equal(computeNextRun(edited, noon), new Date(2026, 11, 14, 17, 30).toISOString());
+  restarted.tick(noon);
+  restarted.tick(date);
+  restarted.tick(date);
+  await devices.drain();
+  restarted.tick(noon);
+  await devices.drain();
+  assert.equal(calls, 2);
+  assert.deepEqual(loaded.listLogs().map((log) => log.scheduledFor), ['2026-12-14 17:30', '2026-12-14 12:00']);
+  assert.equal(computeNextRun(loaded.getPolicy(policy.id), date), new Date(2026, 11, 21, 9).toISOString());
+});
+
+test('two consecutive minutes queue independently without losing the earlier attempt or retry', async (t) => {
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  let calls = 0;
+  const { store, policy, scheduler, devices } = setup(t, async () => {
+    calls++;
+    if (calls === 1) { await blocked; throw new Error('offline'); }
+    return { appliedCount: 1, changes: [] };
+  });
+  store.updatePolicy(policy.id, { triggerTimes: ['17:30', '17:31'] });
+  scheduler.tick(date);
+  await Promise.resolve();
+  scheduler.tick(new Date(date.getTime() + 60000));
+  scheduler.tick(new Date(date.getTime() + 60000));
+  release();
+  await devices.drain();
+  assert.equal(calls, 3);
+  assert.deepEqual(store.listLogs().map((l) => [l.scheduledFor, l.attempts]),
+    [['2026-12-14 17:31', 1], ['2026-12-14 17:30', 2]]);
+  assert.equal(scheduler.active.size, 0);
+});
+
+test('conflicts and merge eligibility cover all times, active days, ports and directions', () => {
+  const a = { ...input, id: 'a', enabled: true, triggerTime: '12:00', triggerTimes: ['12:00', '17:30'] };
+  const b = { ...a, id: 'b', ports: ['2'] };
+  assert.deepEqual(findMergeGroups([a,b]).get('a'), [a,b]);
+  assert.equal(findMergeGroups([a, { ...b, triggerTimes: ['12:00', '18:00'] }]).size, 0);
+  const other = { ...input, id: 'c', name: 'other', enabled: true, ingress: { mode: 'unlimited', mbps: 0 } };
+  assert.equal(findMergeGroups([a, b, other]).size, 0);
+  assert.match(scheduleConflict(a, [other]), /17:30.*端口 1.*入口.*other/);
+  for (const patch of [{ enabled: false }, { ports: ['2'] }, { triggerTime: '16:00' }, { deviceIndex: 'other' },
+    { projectId: 'other' }, { daysOfWeek: [0, 2] }, { ingress: input.ingress }, { ingress: { mode: 'keep' } }]) {
+    assert.equal(scheduleConflict(a, [{ ...other, ...patch }]), '');
+  }
+  const egress = { ...a, portRates: { 1: { egress: input.ingress } } };
+  assert.match(scheduleConflict(egress, [{ ...other, egress: other.ingress }]), /出口/);
+});
+
+test('daily preview respects keep, previous days, repeated settings and a lunch reset', () => {
+  const day = { ...input, enabled: true, triggerTime: '00:02', daysOfWeek: [0,1,2,3,4,5,6] };
+  const peak = { ...day, triggerTimes: ['12:00','17:30'], ingress: { mode: 'unlimited', mbps: 0 } };
+  const preview = () => previewDay([day, peak], 1, '1', 'ingress');
+  assert.deepEqual(preview().segments.map(({start,end,rate}) => [start,end,rate.mbps]),
+    [[0,2,0], [2,720,100], [720,1440,0]]);
+  assert.deepEqual(preview().repeats.map((e) => e.time), ['17:30']);
+  assert.deepEqual(preview().ranges.map(({ start, end, overnight }) => [start, end, !!overnight]),
+    [[2, 720, false], [720, 2, true]]);
+  day.triggerTimes = ['00:02', '13:00'];
+  assert.deepEqual(preview().segments.map(({start,end,rate}) => [start,end,rate.mbps]),
+    [[0,2,0], [2,720,100], [720,780,0], [780,1050,100], [1050,1440,0]]);
+  assert.deepEqual(previewDay([day, peak], 1, '1', 'egress').segments, []);
+  assert.deepEqual(previewDay([{ ...day, daysOfWeek: [5] }], 0, '1', 'ingress').segments,
+    [{ start: 0, end: 1440, rate: day.ingress }]);
 });

@@ -1,5 +1,5 @@
 import { sendJson, readJsonBody } from '../http.js';
-import { computeNextRun } from '../scheduler.js';
+import { scheduleInfo } from '../scheduler.js';
 import { KBPS_PER_MBPS } from '../../public/rateLimits.js';
 
 export async function settings({ req, res, method, pathname }, { store, client, scheduler, service, inspectLegacyLocalStore, network: runtime }) {
@@ -9,7 +9,7 @@ export async function settings({ req, res, method, pathname }, { store, client, 
     const now = new Date();
     const policies = store.listPolicies().map((p) => ({
       ...p,
-      nextRunAt: computeNextRun(p, now),
+      ...scheduleInfo(p, now),
     }));
     const enabledPolicies = policies.filter((p) => p.enabled);
     const upcoming = enabledPolicies
@@ -26,6 +26,7 @@ export async function settings({ req, res, method, pathname }, { store, client, 
       service: service.status(req, store),
       kbpsPerMbps: KBPS_PER_MBPS,
       supportsPortRates: true,
+      supportsTriggerTimes: true,
       serverLocalTime: now.toLocaleString('zh-CN', { hour12: false }),
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       serverPort: activePort,
@@ -55,7 +56,8 @@ export async function settings({ req, res, method, pathname }, { store, client, 
             name: upcoming.name,
             deviceName: upcoming.deviceName,
             ports: upcoming.ports,
-            triggerTime: upcoming.triggerTime,
+            triggerTime: upcoming.nextTriggerTime,
+            triggerTimes: upcoming.triggerTimes,
             nextRunAt: upcoming.nextRunAt,
           }
         : null,

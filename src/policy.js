@@ -1,4 +1,5 @@
 import { normalizeRateRequest, ratesForPort } from '../public/policyRates.js';
+import { normalizeTimes, policyTimes } from '../public/schedule.js';
 
 export { normalizePortIds } from '../public/ports.js';
 export { normalizeRateRequest };
@@ -28,10 +29,11 @@ export function normalizePolicyInput(input, existing = null) {
 
   const rates = normalizeRateRequest(input, existing);
 
-  const triggerTime = String(input.triggerTime ?? existing?.triggerTime ?? '').trim();
-  if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(triggerTime)) {
-    throw new Error('触发时间格式必须为 HH:mm (例如 19:00)');
+  if (existing?.triggerTimes?.length > 1 && input.triggerTimes === undefined && input.triggerTime !== undefined) {
+    throw new Error('此策略包含多个时间，请刷新页面或使用 triggerTimes 提交完整时间列表');
   }
+  const times = normalizeTimes(input.triggerTimes !== undefined ? input.triggerTimes :
+    input.triggerTime !== undefined ? [input.triggerTime] : existing ? policyTimes(existing) : []);
 
   const days = input.daysOfWeek === undefined ? existing?.daysOfWeek ?? [0, 1, 2, 3, 4, 5, 6] : input.daysOfWeek;
   if (!Array.isArray(days) || days.length === 0) throw new Error('请至少选择一个生效星期');
@@ -51,7 +53,8 @@ export function normalizePolicyInput(input, existing = null) {
     deviceIndex,
     deviceName,
     ...rates,
-    triggerTime,
+    triggerTime: times[0],
+    ...(times.length > 1 ? { triggerTimes: times } : {}),
     daysOfWeek,
     note: String(input.note ?? existing?.note ?? '').trim(),
   };
@@ -65,14 +68,15 @@ export function findMergeGroups(policies) {
   const conflicts = new Set();
   for (const p of policies) {
     if (!Array.isArray(p.daysOfWeek) || !p.daysOfWeek.length || !Array.isArray(p.ports) || !p.ports.length) continue;
-    const slot = [p.deviceIndex, p.projectId, p.triggerTime, p.enabled];
+    const slot = [p.deviceIndex, p.projectId, p.enabled];
+    const times = policyTimes(p);
     const days = [...p.daysOfWeek].sort();
-    const key = JSON.stringify([...slot, days, p.name, p.note || '']);
+    const key = JSON.stringify([...slot, times, days, p.name, p.note || '']);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(p);
-    for (const day of days) {
+    for (const time of times) for (const day of days) {
       for (const id of p.ports) {
-        const target = JSON.stringify([...slot, day, Number(id)]);
+        const target = JSON.stringify([...slot, time, day, Number(id)]);
         const owner = owners.get(target);
         if (owner) {
           conflicts.add(owner);

@@ -6,6 +6,7 @@ import { KBPS_PER_MBPS } from '../public/rateLimits.js';
 import { migrateRateUnits } from './rateMigration.js';
 import { combinePortRates, normalizePolicyInput } from './policy.js';
 import { normalizeIpList } from './ipAddresses.js';
+import { hasTriggered, normalizeTimes, policyTimes, scheduleConflict } from '../public/schedule.js';
 
 export { normalizeRateConfig } from '../public/rateLimits.js';
 export { isLocalDeviceIndex, extractLocalSwitchId } from './policy.js';
@@ -113,6 +114,11 @@ export class Store {
       }
       if (parsed.devicesCache?.devices !== undefined && !Array.isArray(parsed.devicesCache.devices)) {
         throw new Error('设备缓存格式无效');
+      }
+      for (const policy of parsed.policies ?? []) {
+        if (policy.triggerTimes === undefined) continue;
+        policy.triggerTimes = normalizeTimes(policy.triggerTimes);
+        policy.triggerTime = policy.triggerTimes[0];
       }
       this.migrationPending = migrateRateUnits(parsed);
       const defaults = createDefaultStore();
@@ -609,7 +615,7 @@ export class Store {
   // Poll only schedule fields. Device names and display sorting are for API reads.
   duePolicyIds({ minuteKey, hhmm, dayOfWeek }) {
     return this.data.policies
-      .filter((p) => p.enabled && p.triggerTime === hhmm && p.lastTriggeredKey !== minuteKey
+      .filter((p) => p.enabled && policyTimes(p).includes(hhmm) && !hasTriggered(p, minuteKey)
         && Array.isArray(p.daysOfWeek) && p.daysOfWeek.includes(dayOfWeek))
       .map((p) => p.id);
   }
@@ -624,6 +630,7 @@ export class Store {
   createPolicy(input) {
     const now = new Date().toISOString();
     const policy = normalizePolicyInput(input);
+    this._checkSchedule(policy);
     policy.id = crypto.randomUUID();
     policy.createdAt = now;
     policy.updatedAt = now;
@@ -640,7 +647,7 @@ export class Store {
   _updatedPolicy(existing, input) {
     const normalized = normalizePolicyInput(input, existing);
     // Switching modes replaces all rate fields while preserving runtime data.
-    const { ingress, egress, portRates, ...metadata } = existing;
+    const { ingress, egress, portRates, triggerTimes, ...metadata } = existing;
     const updated = {
       ...metadata,
       ...normalized,
@@ -649,20 +656,42 @@ export class Store {
       createdAt: existing.createdAt,
       updatedAt: new Date().toISOString(),
     };
-    // Reset lastTriggeredKey if triggerTime changed so edited rule can trigger today
-    if (updated.triggerTime !== existing.triggerTime) {
-      updated.lastTriggeredKey = null;
-    }
+    // Already-fired minutes remain consumed even when an earlier time is added.
     return updated;
+  }
+
+  _checkSchedule(policy, policies = this.data.policies) {
+    const error = scheduleConflict(policy, policies);
+    if (error) throw Object.assign(new Error(error), { statusCode: 409 });
   }
 
   updatePolicy(id, input) {
     const idx = this.data.policies.findIndex((p) => p.id === id);
     if (idx === -1) return null;
     const updated = this._updatedPolicy(this.data.policies[idx], input);
+    this._checkSchedule(updated);
     this.data.policies[idx] = updated;
     this.save();
     return updated;
+  }
+
+  // Validate the final set first, so moving a time between two rules is atomic.
+  updatePolicyTimes(edits) {
+    if (!Array.isArray(edits) || !edits.length) throw new Error('请选择要修改的策略');
+    const updates = new Map();
+    for (const edit of edits) {
+      if (!edit?.id || updates.has(edit.id) || !Array.isArray(edit.triggerTimes)) throw new Error('时间调整列表无效');
+      const policy = this.getPolicy(edit.id);
+      if (!policy || edit.revision !== (policy.revision ?? 0)) {
+        throw Object.assign(new Error('策略已变化，请刷新列表后重试'), { statusCode: 409 });
+      }
+      updates.set(edit.id, this._updatedPolicy(policy, { triggerTimes: edit.triggerTimes }));
+    }
+    const next = this.data.policies.map((p) => updates.get(p.id) ?? p);
+    for (const policy of updates.values()) this._checkSchedule(policy, next);
+    this.data.policies = next;
+    this.save();
+    return [...updates.values()];
   }
 
   mergePolicies(group) {
@@ -692,9 +721,13 @@ export class Store {
   togglePolicy(id, enabled) {
     const idx = this.data.policies.findIndex((p) => p.id === id);
     if (idx === -1) return null;
-    this.data.policies[idx].enabled = Boolean(enabled);
-    this.data.policies[idx].revision = (this.data.policies[idx].revision ?? 0) + 1;
-    this.data.policies[idx].updatedAt = new Date().toISOString();
+    const current = this.data.policies[idx];
+    const updated = {
+      ...current, enabled: Boolean(enabled), revision: (current.revision ?? 0) + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    this._checkSchedule(updated);
+    this.data.policies[idx] = updated;
     this.save();
     return this.data.policies[idx];
   }
@@ -707,12 +740,14 @@ export class Store {
       ...structuredClone(existing),
       id: crypto.randomUUID(),
       name: `${existing.name} (副本)`,
+      enabled: false,
       createdAt: now,
       updatedAt: now,
       lastRunAt: null,
       lastRunStatus: null,
       lastRunSummary: null,
       lastTriggeredKey: null,
+      triggeredKeys: [],
     };
     this.data.policies.push(cloned);
     this.save();
