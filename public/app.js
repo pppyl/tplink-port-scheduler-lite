@@ -1073,7 +1073,7 @@ function renderPolicies() {
         <tr class="policy-row">
           <td class="policy-time">
             <button type="button" class="policy-times" data-id="${escHtml(p.id)}" title="调整触发时间并预览限速时段">
-              ${policyTimes(p).map((time) => `<span class="time-badge${time === p.nextTriggerTime ? ' is-next' : ''}">${escHtml(time)}</span>`).join('')}
+              ${policyTimes(p).map((time) => `<span class="time-badge">${escHtml(time)}</span>`).join('')}
             </button>
             <div class="days-sub">${escHtml(formatDays(p.daysOfWeek))}</div>
           </td>

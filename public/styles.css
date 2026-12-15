@@ -770,8 +770,9 @@ body {
 /* Time Badge & Pills */
 .policy-times {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   padding: 0;
   border: 0;
   background: none;
@@ -779,11 +780,10 @@ body {
   max-width: 100%;
 }
 .policy-times:hover .time-badge { text-decoration: underline; text-underline-offset: 3px; }
-.policy-times .time-badge:not(:only-child) { font-size: 15px; }
-.policy-times .time-badge:not(:only-child, .is-next) { color: var(--text-secondary); font-weight: 500; }
 
 .time-badge {
   display: inline-block;
+  white-space: nowrap;
   font-size: 18px;
   font-weight: 700;
   color: var(--primary);
