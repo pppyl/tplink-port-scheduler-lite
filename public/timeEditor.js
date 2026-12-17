@@ -1,5 +1,5 @@
 import { escHtml } from './display.js';
-import { normalizeTimes, policyTimes, previewDay, sameDevice, scheduleConflict } from './schedule.js';
+import { normalizeTimes, policyTimes, previewDay, sameDevice, scheduleConflict, withSeconds } from './schedule.js';
 import { formatRateSummary, ratesForPort } from './policyRates.js';
 import { formatPortArrToStr } from './ports.js';
 
@@ -13,7 +13,7 @@ export function createTimeEditor(root, { quickRow, onChange, label = '' } = {}) 
   root.innerHTML = `
     <div class="time-chips"></div>
     <div class="time-entry hidden">
-      <input type="time" step="60" class="input" aria-label="${escHtml(label)}触发时间" disabled />
+      <input type="time" step="1" class="input" aria-label="${escHtml(label)}触发时间（时分秒）" disabled />
       <button type="button" class="btn btn-sm btn-primary" data-confirm-time>添加</button>
       <button type="button" class="btn btn-sm btn-ghost" data-cancel-time>取消</button>
     </div>
@@ -43,7 +43,7 @@ export function createTimeEditor(root, { quickRow, onChange, label = '' } = {}) 
       <button type="button" data-remove="${t}" aria-label="移除${escHtml(label)} ${t}">×</button>
     </span>`).join('') + '<button type="button" class="time-add">＋ 添加时间</button>';
     shortcuts.querySelectorAll('[data-time]').forEach((button) => {
-      button.disabled = times.includes(button.dataset.time);
+      button.disabled = times.includes(withSeconds(button.dataset.time));
     });
   }
 
@@ -71,6 +71,7 @@ export function createTimeEditor(root, { quickRow, onChange, label = '' } = {}) 
       input.focus();
       return false;
     }
+    time = withSeconds(time);
     if (times.includes(time) && time !== replacing) {
       error.textContent = `${time} 已添加`;
       input.focus();
@@ -124,8 +125,9 @@ export function createTimeEditor(root, { quickRow, onChange, label = '' } = {}) 
   };
 }
 
-function clock(minutes) {
-  return [Math.floor(minutes / 60), minutes % 60].map((v) => String(v).padStart(2, '0')).join(':');
+function clock(seconds) {
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map((v) => String(v).padStart(2, '0')).join(':');
 }
 
 export function renderTimeline(policies, day, port, direction) {
@@ -205,7 +207,7 @@ export function createScheduleDialog({ api, toast, reload, formatDays }) {
     day.innerHTML = [1, 2, 3, 4, 5, 6, 0].map((n) => `<option value="${n}">${weekdays[n]}</option>`).join('');
     day.value = target.daysOfWeek.includes(today) ? today : target.daysOfWeek[0];
     direction.value = ratesForPort(target, port.value)?.ingress?.mode === 'keep' ? 'egress' : 'ingress';
-    rows.innerHTML = '<div class="schedule-row schedule-heading"><span>策略 / 端口</span><span>预览端口速率</span><span>触发时间（可多选）</span></div>';
+    rows.innerHTML = '<div class="schedule-row schedule-heading"><span>策略 / 端口</span><span>预览端口速率</span><span>触发时间（时:分:秒，可多选）</span></div>';
     entries = list.map((policy) => {
       const row = document.createElement('div');
       row.className = 'schedule-row';

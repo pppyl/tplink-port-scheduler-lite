@@ -61,7 +61,7 @@ export function normalizePolicyInput(input, existing = null) {
 }
 
 // Only combine equivalent schedules. Moving a write ahead of another rule
-// for the same port and minute could change which rate ultimately wins.
+// for the same port and second could change which rate ultimately wins.
 export function findMergeGroups(policies) {
   const groups = new Map();
   const owners = new Map();

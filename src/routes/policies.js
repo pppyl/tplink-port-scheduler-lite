@@ -1,5 +1,5 @@
 import { sendJson, readJsonBody } from '../http.js';
-import { scheduleInfo, getLocalMinuteInfo } from '../scheduler.js';
+import { scheduleInfo, getLocalSecondInfo } from '../scheduler.js';
 import { hasTriggered } from '../../public/schedule.js';
 import { findMergeGroups } from '../policy.js';
 
@@ -34,10 +34,10 @@ export async function policies({ req, res, method, pathname, searchParams }, { s
         group.some((p, i) => sources[i]?.id !== p.id || sources[i].revision !== (p.revision ?? 0))) {
       return sendJson(res, 409, { error: '策略已变更或不符合合并条件，请刷新列表后重试' });
     }
-    const { minuteKey } = getLocalMinuteInfo();
-    const triggered = group.filter((p) => hasTriggered(p, minuteKey)).length;
+    const { secondKey } = getLocalSecondInfo();
+    const triggered = group.filter((p) => hasTriggered(p, secondKey)).length;
     if (group.some((p) => scheduler.active.has(p.id)) || (triggered && triggered !== group.length)) {
-      return sendJson(res, 409, { error: '策略正在执行或本分钟已部分触发，请稍后重试' });
+      return sendJson(res, 409, { error: '策略正在执行或本秒已部分触发，请稍后重试' });
     }
     const policy = store.mergePolicies(group);
     return sendJson(res, 200, { policy: { ...policy, ...scheduleInfo(policy) } });

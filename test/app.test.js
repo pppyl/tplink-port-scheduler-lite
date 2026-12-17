@@ -9,7 +9,7 @@ import { Store } from '../src/store.js';
 import { createNetwork } from '../src/network.js';
 import { LocalSwitchManager } from '../src/drivers/index.js';
 import { SlpLocalSwitchClient } from '../src/drivers/slpLocalDriver.js';
-import { getLocalMinuteInfo } from '../src/scheduler.js';
+import { getLocalSecondInfo } from '../src/scheduler.js';
 
 async function fixture(t, interfaces = [], onRestart = null) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tplink-api-'));
@@ -58,6 +58,7 @@ test('HTTP API and scheduler use the same SLP write units with local device data
   assert.equal(status.kbpsPerMbps, 1024);
   assert.equal(status.supportsPortRates, true);
   assert.equal(status.supportsTriggerTimes, true);
+  assert.equal(status.supportsTriggerSeconds, true);
   assert.equal(status.schedulerRunning, false);
   const { switch: sw } = await api('local-switches', 'POST', {
     host: 'mock.invalid', skipVerify: true, name: 'Test',
@@ -94,17 +95,17 @@ test('multi-time API roundtrip, conflicts, bulk changes and rollback leave devic
   const peak = { name: '晚高峰', deviceIndex, ports: [1, 2], ingress: { mode: 'unlimited' }, triggerTimes: ['17:30', '12:00', '12:00'] };
   const a = (await api('policies', 'POST', day, 201)).policy;
   const b = (await api('policies', 'POST', peak, 201)).policy;
-  assert.deepEqual(a.triggerTimes, ['00:02']);
-  assert.deepEqual(b.triggerTimes, ['12:00', '17:30']);
-  assert.equal(b.triggerTime, '12:00');
+  assert.deepEqual(a.triggerTimes, ['00:02:00']);
+  assert.deepEqual(b.triggerTimes, ['12:00:00', '17:30:00']);
+  assert.equal(b.triggerTime, '12:00:00');
   assert.ok(b.triggerTimes.includes(b.nextTriggerTime));
   assert.deepEqual((await api('policies')).policies[1].triggerTimes, b.triggerTimes);
   const path = 'policies/' + a.id;
   await api(path, 'PUT', { triggerTimes: [] }, 400);
   await api(path, 'PUT', { triggerTimes: ['00:02', '17:30'] }, 409);
   await api('policies', 'POST', { ...day, triggerTime: '12:00' }, 409);
-  const editA = { id: a.id, revision: 0, triggerTimes: ['00:02', '12:00'] };
-  const editB = { id: b.id, revision: 0, triggerTimes: ['17:30'] };
+  const editA = { id: a.id, revision: 0, triggerTimes: ['00:02:00', '12:00:00'] };
+  const editB = { id: b.id, revision: 0, triggerTimes: ['17:30:00'] };
   const save = async (edits, code) => api('policy-times', 'PUT', { edits }, code);
   const original = fs.readFileSync(store.filePath, 'utf8');
   await save([editA], 409);
@@ -128,6 +129,25 @@ test('multi-time API roundtrip, conflicts, bulk changes and rollback leave devic
   await api('policies/' + clone.id, 'PUT', { enabled: false, triggerTimes: ['17:30'] });
   await api('policies/' + clone.id + '/toggle', 'PATCH', { enabled: true }, 409);
   assert.equal(store.getPolicy(clone.id).enabled, false);
+  assert.equal(writes.length, 0);
+});
+
+test('both time editors share second precision, validation and conflict checks', async (t) => {
+  const { api, store, writes } = await fixture(t);
+  const { deviceIndex } = store.addLocalSwitch({ host: 'mock.invalid' });
+  const base = { deviceIndex, name: 'test', ports: [1], ingress: { mode: 'limit', mbps: 60 } };
+  const first = (await api('policies', 'POST', { ...base, triggerTimes: ['17:20:15', '17:20:00', '17:20'] }, 201)).policy;
+  assert.deepEqual(first.triggerTimes, ['17:20:00', '17:20:15']);
+  const other = { ...base, ingress: { mode: 'unlimited' } };
+  await api('policies', 'POST', { ...other, triggerTime: '17:20' }, 409);
+  await api('policies', 'POST', { ...other, triggerTime: '17:20:16' }, 201);
+  const save = (time, code) => api('policy-times', 'PUT',
+    { edits: [{ id: first.id, revision: 0, triggerTimes: ['17:20', time] }] }, code);
+  await save('17:20:60', 400);
+  await save('17:20:16', 409);
+  const saved = await save('17:20:17', 200);
+  assert.deepEqual(saved.policies[0].triggerTimes, ['17:20:00', '17:20:17']);
+  assert.deepEqual(new Store(store.filePath).getPolicy(first.id).triggerTimes, saved.policies[0].triggerTimes);
   assert.equal(writes.length, 0);
 });
 
@@ -233,7 +253,7 @@ test('per-port HTTP policy persists, clones, runs once per minute and switches b
   assert.deepEqual(copy.portRates, policy.portRates);
   await api('policies/' + copy.id, 'PUT', { enabled: false, portRates: { 1: portRates[2] } });
   assert.deepEqual(new Store(store.filePath).getPolicy(policy.id).portRates, policy.portRates);
-  const now = new Date(2026, 11, 14, 0, 2, 10);
+  const now = new Date(2026, 11, 14, 0, 2, 0, 200);
   scheduler.tick(now);
   scheduler.tick(now);
   await devices.drain();
@@ -277,9 +297,11 @@ test('compatible 00:02 policies merge in one save, retain history and reject sta
   scheduler.active.set(second.id, Promise.resolve());
   await api(endpoint, 'POST', proposal, 409);
   scheduler.active.delete(second.id);
-  store.patchPolicyRuntime(first.id, { lastTriggeredKey: getLocalMinuteInfo().minuteKey });
+  // Cover a second boundary between the HTTP request and the merge check.
+  const triggeredKeys = [0, 1000, 2000].map((delta) => getLocalSecondInfo(new Date(Date.now() + delta)).secondKey);
+  store.patchPolicyRuntime(first.id, { triggeredKeys });
   await api(endpoint, 'POST', proposal, 409);
-  store.patchPolicyRuntime(first.id, { lastTriggeredKey: null });
+  store.patchPolicyRuntime(first.id, { triggeredKeys: [] });
   store.updatePolicy(second.id, { ingress: { mode: 'limit', mbps: 6 } });
   await api(endpoint, 'POST', proposal, 409);
   const sources = (await api('policies')).policies[0].mergeSources;

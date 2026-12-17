@@ -864,7 +864,7 @@ body {
   --cell-pad: 14px;
 }
 
-.policy-table th.policy-time { width: 110px; }
+.policy-table th.policy-time { width: 118px; }
 .policy-table th.policy-name { width: 90px; }
 .policy-table th.policy-rate-heading { width: var(--rate-width); }
 .policy-table th.policy-next { width: 170px; }
@@ -903,9 +903,9 @@ body {
 
 @container (max-width: 1250px) {
   .policy-table { --cell-pad: 8px; }
-  .policy-table th.policy-time { width: 70px; }
+  .policy-table th.policy-time { width: 96px; }
   .policy-table th.policy-name { width: 76px; }
-  .policy-table th.policy-next { width: 136px; }
+  .policy-table th.policy-next { width: 154px; }
   .policy-table th.policy-status { width: 54px; }
   .policy-table th.policy-actions { width: 134px; }
 }
@@ -1752,7 +1752,7 @@ body {
 .time-add { padding: 5px 10px; background: var(--surface); border-style: dashed; }
 .time-add:hover { border-color: var(--primary); background: var(--primary-soft); }
 .time-entry { margin-top: 7px; }
-.time-entry .input { width: 118px; padding: 5px 8px; }
+.time-entry .input { width: 150px; padding: 5px 8px; font-variant-numeric: tabular-nums; }
 .time-error:not(:empty) { margin-top: 4px; }
 #pm-quick-times .chip:disabled { background: var(--primary-soft); color: var(--primary); border-color: #bfdbfe; cursor: default; }
 
@@ -2286,7 +2286,7 @@ a.net-address:hover { text-decoration: underline; }
 }
 
 .log-table th.log-time { width: 150px; }
-.log-table th.log-trigger { width: 100px; }
+.log-table th.log-trigger { width: 120px; }
 .log-table th.log-name { width: 116px; }
 .log-table th.log-rate-heading { width: var(--rate-width); }
 .log-table th.log-duration { width: 90px; }
@@ -2313,7 +2313,7 @@ a.net-address:hover { text-decoration: underline; }
 @container (max-width: 1220px) {
   .log-table { --cell-pad: 8px; }
   .log-table th.log-time { width: 126px; }
-  .log-table th.log-trigger { width: 86px; }
+  .log-table th.log-trigger { width: 106px; }
   .log-table th.log-name { width: 90px; }
   .log-table th.log-duration { width: 70px; }
   .log-table th.log-result { width: 60px; }

@@ -8,7 +8,7 @@ import { bindSegmentedControls, createPolicyRateEditor, getRateControl, setRateC
 import { createNetworkSettings } from './networkSettings.js';
 import { createServiceRestart } from './serviceRestart.js';
 import { createWebUnlock } from './webUnlock.js';
-import { policyTimes, scheduleConflict } from './schedule.js';
+import { policyTimes, scheduleConflict, withSeconds } from './schedule.js';
 import { createTimeEditor, createScheduleDialog } from './timeEditor.js';
 
 // Keep slow responses from overwriting a newer view or a completed edit.
@@ -59,8 +59,8 @@ const DAY_LABELS = { 0: '周日', 1: '周一', 2: '周二', 3: '周三', 4: '周
 
 // ---------- API Helper ----------
 async function api(url, options = {}) {
-  if ((options.body?.triggerTimes || url === '/api/policy-times') && !state.status?.supportsTriggerTimes) {
-    throw new Error('服务端尚未加载多时间设置，请先在系统设置中重启服务');
+  if ((options.body?.triggerTimes || url === '/api/policy-times') && !state.status?.supportsTriggerSeconds) {
+    throw new Error('服务端尚未加载秒级调度，请先在系统设置中重启服务并刷新页面');
   }
   if (options.body?.portRates && !state.status?.supportsPortRates) {
     throw new Error('当前服务端不支持按端口限速，请重启服务并刷新页面');
@@ -120,7 +120,7 @@ function formatNextRun(iso) {
   tomorrow.setDate(now.getDate() + 1);
   const isTomorrow = target.toDateString() === tomorrow.toDateString();
   const dayPrefix = sameDay ? '今天' : isTomorrow ? '明天' : `${pad(target.getMonth() + 1)}-${pad(target.getDate())}`;
-  return `${dayPrefix} ${pad(target.getHours())}:${pad(target.getMinutes())}`;
+  return `${dayPrefix} ${pad(target.getHours())}:${pad(target.getMinutes())}:${pad(target.getSeconds())}`;
 }
 
 function formatDays(days) {
@@ -1623,7 +1623,7 @@ function renderLogs() {
         <tr class="log-row">
           <td class="log-time">${formatTimeShort(l.timestamp)}</td>
           <td class="log-trigger"><span class="pill pill-keep">${escHtml(triggerLabels[l.triggerType] || l.triggerType)}</span>
-            ${l.scheduledFor ? `<div class="muted" title="${escHtml(l.scheduledFor)}">计划 ${escHtml(l.scheduledFor.slice(-5))}</div>` : ''}
+            ${l.scheduledFor ? `<div class="muted" title="${escHtml(l.scheduledFor)}">计划 ${escHtml(withSeconds(l.scheduledFor.split(' ').at(-1)))}</div>` : ''}
           </td>
           <td class="log-name">${escHtml(l.policyName || '手动限速')}</td>
           <td class="log-detail" colspan="2">
@@ -2741,15 +2741,25 @@ async function bootstrapAfterWebAuth() {
 async function init() {
   bindEvents();
   tickClock();
-  setInterval(tickClock, 1000);
-  setInterval(() => {
+  let refreshing = false;
+  let nextRefresh = 0;
+  setInterval(async () => {
+    tickClock();
     if (!document.getElementById('web-auth-screen').classList.contains('hidden')) return;
     const now = Date.now() + state.serverTimeOffsetMs;
-    if (state.view === 'policies' && state.policies.some((p) => p.nextRunAt && Date.parse(p.nextRunAt) <= now)) {
-      loadPolicies();
-    } else {
-      loadStatus();
+    if (refreshing || now < nextRefresh) return;
+    if (state.view !== 'policies' || !state.policies.some((p) => p.nextRunAt && Date.parse(p.nextRunAt) <= now)) return;
+    refreshing = true;
+    try {
+      await loadPolicies();
+    } finally {
+      refreshing = false;
+      // Back off if a failed refresh left an expired time on screen.
+      if (state.policies.some((p) => p.nextRunAt && Date.parse(p.nextRunAt) <= now)) nextRefresh = now + 15000;
     }
+  }, 1000);
+  setInterval(() => {
+    if (!refreshing && document.getElementById('web-auth-screen').classList.contains('hidden')) loadStatus();
   }, 15000);
 
   const wa = await loadWebAuthStatus();

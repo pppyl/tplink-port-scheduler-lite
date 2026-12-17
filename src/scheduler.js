@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { describePortRates, formatRateSummary } from '../public/policyRates.js';
-import { hasTriggered, policyTimes } from '../public/schedule.js';
+import { hasTriggered, normalizeTimes, policyTimes } from '../public/schedule.js';
 
 export { formatRateSummary };
 
@@ -8,16 +8,15 @@ function pad2(n) {
   return String(n).padStart(2, '0');
 }
 
-export function getLocalMinuteInfo(date = new Date()) {
+export function getLocalSecondInfo(date = new Date()) {
   const year = date.getFullYear();
   const month = pad2(date.getMonth() + 1);
   const day = pad2(date.getDate());
-  const hour = pad2(date.getHours());
-  const minute = pad2(date.getMinutes());
+  const hhmmss = [date.getHours(), date.getMinutes(), date.getSeconds()].map(pad2).join(':');
   const dayOfWeek = date.getDay(); // 0 = Sun, 1 = Mon, ... 6 = Sat
   return {
-    minuteKey: `${year}-${month}-${day} ${hour}:${minute}`,
-    hhmm: `${hour}:${minute}`,
+    secondKey: `${year}-${month}-${day} ${hhmmss}`,
+    hhmmss,
     dayOfWeek,
   };
 }
@@ -29,19 +28,22 @@ export function computeNextRun(policy, now = new Date()) {
   if (!policy.enabled || !Array.isArray(policy.daysOfWeek) || policy.daysOfWeek.length === 0) {
     return null;
   }
-  const times = policyTimes(policy);
-  if (!Array.isArray(times)) return null;
-  const ordered = [...new Set(times)].filter((t) => typeof t === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t)).sort();
+  let ordered;
+  try {
+    ordered = normalizeTimes(policyTimes(policy));
+  } catch {
+    return null;
+  }
 
   for (let offsetDays = 0; offsetDays <= 7; offsetDays++) {
     if (!policy.daysOfWeek.includes((now.getDay() + offsetDays) % 7)) continue;
     for (const time of ordered) {
-      const [hour, minute] = time.split(':').map(Number);
-      const candidate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays, hour, minute);
+      const [hour, minute, second] = time.split(':').map(Number);
+      const candidate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays, hour, minute, second);
       // In daylight-saving gaps Date can normalize a nonexistent local time.
       if (candidate.getHours() !== hour || candidate.getMinutes() !== minute) continue;
-      if (candidate.getTime() + 60000 <= now.getTime()) continue;
-      if (hasTriggered(policy, getLocalMinuteInfo(candidate).minuteKey)) continue;
+      if (candidate.getTime() + 1000 <= now.getTime()) continue;
+      if (hasTriggered(policy, getLocalSecondInfo(candidate).secondKey)) continue;
       return candidate.toISOString();
     }
   }
@@ -50,10 +52,12 @@ export function computeNextRun(policy, now = new Date()) {
 
 export function scheduleInfo(policy, now = new Date()) {
   const nextRunAt = computeNextRun(policy, now);
+  const triggerTimes = policyTimes(policy);
   return {
-    triggerTimes: policyTimes(policy),
+    triggerTime: triggerTimes[0],
+    triggerTimes,
     nextRunAt,
-    nextTriggerTime: nextRunAt ? getLocalMinuteInfo(new Date(nextRunAt)).hhmm : null,
+    nextTriggerTime: nextRunAt ? getLocalSecondInfo(new Date(nextRunAt)).hhmmss : null,
   };
 }
 
@@ -63,6 +67,7 @@ export class PortScheduler {
     this.devices = devices;
     this.delay = delay;
     this.timer = null;
+    this.lastSecond = null;
     this.active = new Map();
   }
 
@@ -73,36 +78,52 @@ export class PortScheduler {
   start() {
     if (this.running) return;
     const poll = () => {
+      // Re-align to the wall clock instead of accumulating interval drift.
+      this.timer = setTimeout(poll, 1000 - Date.now() % 1000);
       try {
         this.tick();
       } catch (err) {
         console.error('[Scheduler] 巡检失败', err.message);
       }
     };
-    this.timer = setInterval(poll, 1000);
     poll();
   }
 
   stop() {
-    clearInterval(this.timer);
+    clearTimeout(this.timer);
     this.timer = null;
+    this.lastSecond = null;
   }
 
   tick(now = new Date()) {
-    const minute = getLocalMinuteInfo(now);
-    for (const id of this.store.duePolicyIds(minute)) {
+    const current = Math.floor(now.getTime() / 1000);
+    // Cover short event-loop delays in order. Never replay a long sleep or downtime.
+    if (this.lastSecond !== null && current - this.lastSecond <= 5) {
+      for (let i = this.lastSecond + 1; i < current; i++) {
+        this.runSecond(new Date(i * 1000), true);
+      }
+    }
+    this.lastSecond = current;
+    this.runSecond(now);
+  }
+
+  runSecond(now, delayed = false) {
+    const slot = getLocalSecondInfo(now);
+    const { secondKey } = slot;
+    for (const id of this.store.duePolicyIds(slot)) {
       const p = this.store.getPolicy(id);
-      const date = minute.minuteKey.slice(0, 10);
+      if (delayed && Date.parse(p.updatedAt) >= now.getTime() + 1000) continue;
+      const date = secondKey.slice(0, 10);
       const today = (p.triggeredKeys ?? [p.lastTriggeredKey]).filter((key) => key?.startsWith(date));
-      this.store.patchPolicyRuntime(id, { lastTriggeredKey: minute.minuteKey, triggeredKeys: [...today, minute.minuteKey] });
-      this.enqueuePolicyExecution(id, 'schedule', minute.minuteKey).catch((err) => {
+      this.store.patchPolicyRuntime(id, { lastTriggeredKey: secondKey, triggeredKeys: [...today, secondKey] });
+      this.enqueuePolicyExecution(id, 'schedule', secondKey).catch((err) => {
         console.error('[Scheduler] 定时任务异常', id, err.message);
       });
     }
   }
 
   enqueuePolicyExecution(policyId, triggerType = 'schedule', scheduledFor = null) {
-    // A later scheduled minute must queue behind a slow earlier one. Manual
+    // A later scheduled second must queue behind a slow earlier one. Manual
     // double-clicks can still share the existing result.
     if (!scheduledFor && this.active.has(policyId)) return this.active.get(policyId);
     const policy = this.store.getPolicy(policyId);

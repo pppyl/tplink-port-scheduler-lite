@@ -5,11 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../src/store.js';
 import { DeviceService } from '../src/deviceService.js';
-import { PortScheduler, computeNextRun, getLocalMinuteInfo, scheduleInfo } from '../src/scheduler.js';
+import { PortScheduler, computeNextRun, getLocalSecondInfo, scheduleInfo } from '../src/scheduler.js';
 import { findMergeGroups } from '../src/policy.js';
 import { normalizeTimes, policyTimes, previewDay, scheduleConflict } from '../public/schedule.js';
 
-const date = new Date(2026, 11, 14, 17, 30, 15);
+const date = new Date(2026, 11, 14, 17, 30, 0, 315);
 const input = {
   name: 'daily', triggerTime: '17:30', daysOfWeek: [1], ports: ['1'],
   ingress: { mode: 'limit', mbps: 100 }, egress: { mode: 'keep' },
@@ -74,7 +74,7 @@ test('invalid store is preserved; a failed save rolls back in-memory state', (t)
   assert.equal(store.listPolicies().length, 0);
 });
 
-test('one execution per scheduled minute, including after restart', async (t) => {
+test('one execution per scheduled second, including after restart', async (t) => {
   let calls = 0;
   const { store, devices, scheduler, policy } = setup(t, async () => {
     calls++;
@@ -84,7 +84,7 @@ test('one execution per scheduled minute, including after restart', async (t) =>
   scheduler.tick(date);
   scheduler.tick(date);
   await devices.drain();
-  assert.equal(store.getPolicy(policy.id).lastTriggeredKey, getLocalMinuteInfo(date).minuteKey);
+  assert.equal(store.getPolicy(policy.id).lastTriggeredKey, getLocalSecondInfo(date).secondKey);
   assert.equal(computeNextRun(store.getPolicy(policy.id), date), new Date(2026, 11, 21, 17, 30).toISOString());
   const reloaded = new Store(store.filePath);
   new PortScheduler(reloaded, devices).tick(date);
@@ -175,7 +175,7 @@ test('merge proposals respect timing, identity, notes, enabled state and overlap
   assert.equal(findMergeGroups([a, { ...other, daysOfWeek: [3] }, b]).size, 1);
 });
 
-test('a merged policy already triggered this minute is not repeated on restart', async (t) => {
+test('a merged policy already triggered this second is not repeated on restart', async (t) => {
   let calls = 0;
   const { store, policy, devices, scheduler } = setup(t, async () => {
     calls++;
@@ -195,36 +195,37 @@ test('a merged policy already triggered this minute is not repeated on restart',
 });
 
 test('time lists sort, deduplicate, reject invalid entries, and preserve single-time clients', (t) => {
-  for (const bad of [[], null, {}, '12:00', [''], [1200], ['1:00'], ['24:00'], ['12:00', '17:60']]) {
+  for (const bad of [[], null, {}, '12:00', [''], [1200], ['1:00'], ['24:00'], ['12:00', '17:60'],
+    ['00:01:60'], ['24:00:00'], ['12:00:0'], ['12:00:00.1'], ['12:03:04:05']]) {
     assert.throws(() => normalizeTimes(bad));
   }
-  assert.deepEqual(normalizeTimes(['17:30', '12:00', '12:00']), ['12:00', '17:30']);
+  assert.deepEqual(normalizeTimes(['17:30', '12:00', '12:00']), ['12:00:00', '17:30:00']);
   const { store, policy } = setup(t);
-  assert.deepEqual(policyTimes(policy), ['17:30']);
+  assert.deepEqual(policyTimes(policy), ['17:30:00']);
   const multi = store.updatePolicy(policy.id, { triggerTimes: ['17:30', '12:00'] });
-  assert.equal(multi.triggerTime, '12:00');
-  assert.deepEqual(store.updatePolicy(policy.id, { name: 'late' }).triggerTimes, ['12:00', '17:30']);
+  assert.equal(multi.triggerTime, '12:00:00');
+  assert.deepEqual(store.updatePolicy(policy.id, { name: 'late' }).triggerTimes, ['12:00:00', '17:30:00']);
   assert.throws(() => store.updatePolicy(policy.id, { triggerTime: '12:00' }), /多个时间/);
-  assert.deepEqual(policyTimes(store.updatePolicy(policy.id, { triggerTimes: ['18:45'] })), ['18:45']);
-  assert.equal(store.updatePolicy(policy.id, { triggerTime: '19:00' }).triggerTime, '19:00');
+  assert.deepEqual(policyTimes(store.updatePolicy(policy.id, { triggerTimes: ['18:45'] })), ['18:45:00']);
+  assert.equal(store.updatePolicy(policy.id, { triggerTime: '19:00' }).triggerTime, '19:00:00');
 });
 
 test('noon and evening run separately, even across restarts, edits and repeated ticks', async (t) => {
-  const noon = new Date(2026, 11, 14, 12, 0, 30);
+  const noon = new Date(2026, 11, 14, 12, 0, 0, 500);
   let calls = 0;
   const { store, policy, scheduler, devices } = setup(t, async () => {
     calls++;
     return { appliedCount: 1, changes: [] };
   });
   const updated = store.updatePolicy(policy.id, { triggerTimes: ['17:30', '12:00', '12:00'] });
-  assert.equal(scheduleInfo(updated, noon).nextTriggerTime, '12:00');
+  assert.equal(scheduleInfo(updated, noon).nextTriggerTime, '12:00:00');
   scheduler.tick(noon);
   scheduler.tick(noon);
   await devices.drain();
   const loaded = new Store(store.filePath);
   const restarted = new PortScheduler(loaded, devices);
   const edited = loaded.updatePolicy(policy.id, { triggerTimes: ['09:00', '12:00', '17:30'] });
-  assert.equal(scheduleInfo(edited, noon).nextTriggerTime, '17:30');
+  assert.equal(scheduleInfo(edited, noon).nextTriggerTime, '17:30:00');
   assert.equal(computeNextRun(edited, noon), new Date(2026, 11, 14, 17, 30).toISOString());
   restarted.tick(noon);
   restarted.tick(date);
@@ -233,11 +234,49 @@ test('noon and evening run separately, even across restarts, edits and repeated 
   restarted.tick(noon);
   await devices.drain();
   assert.equal(calls, 2);
-  assert.deepEqual(loaded.listLogs().map((log) => log.scheduledFor), ['2026-12-14 17:30', '2026-12-14 12:00']);
+  assert.deepEqual(loaded.listLogs().map((log) => log.scheduledFor), ['2026-12-14 17:30:00', '2026-12-14 12:00:00']);
   assert.equal(computeNextRun(loaded.getPolicy(policy.id), date), new Date(2026, 11, 21, 9).toISOString());
 });
 
-test('two consecutive minutes queue independently without losing the earlier attempt or retry', async (t) => {
+test('legacy minutes use second zero only and old keys do not block another second', async (t) => {
+  const { store, policy, devices } = setup(t, async () => ({ appliedCount: 1 }));
+  store.patchPolicyRuntime(policy.id, { triggerTime: '17:30', lastTriggeredKey: '2026-12-14 17:30' });
+  const reloaded = new Store(store.filePath);
+  const scheduler = new PortScheduler(reloaded, devices);
+  scheduler.tick(date);
+  await devices.drain();
+  assert.equal(reloaded.logCount, 0);
+  const updated = reloaded.updatePolicy(policy.id, { triggerTimes: ['17:30', '17:30:15', '17:30:16'] });
+  assert.equal(scheduleInfo(updated, date).nextTriggerTime, '17:30:15');
+  const at = (s) => new Date(2026, 11, 14, 17, 30, s);
+  scheduler.tick(at(14));
+  assert.equal(scheduler.active.size, 0);
+  scheduler.tick(at(15));
+  scheduler.tick(at(15));
+  await devices.drain();
+  const next = new Store(store.filePath);
+  const restart = new PortScheduler(next, devices);
+  restart.tick(at(15));
+  restart.tick(at(16));
+  await devices.drain();
+  assert.deepEqual(next.listLogs().map(l => l.scheduledFor), ['2026-12-14 17:30:16', '2026-12-14 17:30:15']);
+  assert.equal(computeNextRun({ ...input, enabled: true }, at(1)), new Date(2026, 11, 21, 17, 30).toISOString());
+});
+
+test('short polling delays preserve order across midnight, long gaps do not replay old commands', async (t) => {
+  const { store, policy, devices, scheduler } = setup(t, async () => ({ appliedCount: 1 }));
+  store.updatePolicy(policy.id, { daysOfWeek: [1, 2], triggerTimes: ['23:59:59', '00:00', '00:00:01', '00:00:05'] });
+  store.patchPolicyRuntime(policy.id, { updatedAt: new Date(2026, 11, 13).toISOString() });
+  scheduler.tick(new Date(2026, 11, 14, 23, 59, 58));
+  scheduler.tick(new Date(2026, 11, 15, 0, 0, 1, 123));
+  scheduler.tick(new Date(2026, 11, 15, 0, 0, 30));
+  await devices.drain();
+  assert.deepEqual(store.listLogs().reverse().map(l => l.scheduledFor), [
+    '2026-12-14 23:59:59', '2026-12-15 00:00:00', '2026-12-15 00:00:01',
+  ]);
+});
+
+test('two consecutive seconds queue independently without losing the earlier attempt or retry', async (t) => {
   let release;
   const blocked = new Promise((resolve) => { release = resolve; });
   let calls = 0;
@@ -246,16 +285,16 @@ test('two consecutive minutes queue independently without losing the earlier att
     if (calls === 1) { await blocked; throw new Error('offline'); }
     return { appliedCount: 1, changes: [] };
   });
-  store.updatePolicy(policy.id, { triggerTimes: ['17:30', '17:31'] });
+  store.updatePolicy(policy.id, { triggerTimes: ['17:30', '17:30:01'] });
   scheduler.tick(date);
   await Promise.resolve();
-  scheduler.tick(new Date(date.getTime() + 60000));
-  scheduler.tick(new Date(date.getTime() + 60000));
+  scheduler.tick(new Date(date.getTime() + 1000));
+  scheduler.tick(new Date(date.getTime() + 1000));
   release();
   await devices.drain();
   assert.equal(calls, 3);
   assert.deepEqual(store.listLogs().map((l) => [l.scheduledFor, l.attempts]),
-    [['2026-12-14 17:31', 1], ['2026-12-14 17:30', 2]]);
+    [['2026-12-14 17:30:01', 1], ['2026-12-14 17:30:00', 2]]);
   assert.equal(scheduler.active.size, 0);
 });
 
@@ -275,19 +314,29 @@ test('conflicts and merge eligibility cover all times, active days, ports and di
   assert.match(scheduleConflict(egress, [{ ...other, egress: other.ingress }]), /出口/);
 });
 
+test('preview, conflicts and merging distinguish individual seconds', () => {
+  const a = { ...input, id: 'a', enabled: true, triggerTime: '00:00', daysOfWeek: [0,1,2,3,4,5,6] };
+  const b = { ...a, id: 'b', triggerTime: '00:00:01', ingress: { mode: 'unlimited', mbps: 0 } };
+  assert.deepEqual(previewDay([a,b], 1, '1', 'ingress').segments.map(s => [s.start,s.end]), [[0,1],[1,86400]]);
+  assert.equal(scheduleConflict(a, [b]), '');
+  assert.match(scheduleConflict(a, [{ ...b, triggerTime: '00:00:00' }]), /00:00:00/);
+  assert.equal(findMergeGroups([a, { ...b, ports: ['2'] }]).size, 0);
+  assert.equal(findMergeGroups([a, { ...b, ports: ['2'], triggerTime: '00:00:00' }]).size, 1);
+});
+
 test('daily preview respects keep, previous days, repeated settings and a lunch reset', () => {
   const day = { ...input, enabled: true, triggerTime: '00:02', daysOfWeek: [0,1,2,3,4,5,6] };
   const peak = { ...day, triggerTimes: ['12:00','17:30'], ingress: { mode: 'unlimited', mbps: 0 } };
   const preview = () => previewDay([day, peak], 1, '1', 'ingress');
   assert.deepEqual(preview().segments.map(({start,end,rate}) => [start,end,rate.mbps]),
-    [[0,2,0], [2,720,100], [720,1440,0]]);
-  assert.deepEqual(preview().repeats.map((e) => e.time), ['17:30']);
+    [[0,120,0], [120,43200,100], [43200,86400,0]]);
+  assert.deepEqual(preview().repeats.map((e) => e.time), ['17:30:00']);
   assert.deepEqual(preview().ranges.map(({ start, end, overnight }) => [start, end, !!overnight]),
-    [[2, 720, false], [720, 2, true]]);
+    [[120, 43200, false], [43200, 120, true]]);
   day.triggerTimes = ['00:02', '13:00'];
   assert.deepEqual(preview().segments.map(({start,end,rate}) => [start,end,rate.mbps]),
-    [[0,2,0], [2,720,100], [720,780,0], [780,1050,100], [1050,1440,0]]);
+    [[0,120,0], [120,43200,100], [43200,46800,0], [46800,63000,100], [63000,86400,0]]);
   assert.deepEqual(previewDay([day, peak], 1, '1', 'egress').segments, []);
   assert.deepEqual(previewDay([{ ...day, daysOfWeek: [5] }], 0, '1', 'ingress').segments,
-    [{ start: 0, end: 1440, rate: day.ingress }]);
+    [{ start: 0, end: 86400, rate: day.ingress }]);
 });

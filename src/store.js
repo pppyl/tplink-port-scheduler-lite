@@ -613,9 +613,9 @@ export class Store {
   }
 
   // Poll only schedule fields. Device names and display sorting are for API reads.
-  duePolicyIds({ minuteKey, hhmm, dayOfWeek }) {
+  duePolicyIds({ secondKey, hhmmss, dayOfWeek }) {
     return this.data.policies
-      .filter((p) => p.enabled && policyTimes(p).includes(hhmm) && !hasTriggered(p, minuteKey)
+      .filter((p) => p.enabled && policyTimes(p).includes(hhmmss) && !hasTriggered(p, secondKey)
         && Array.isArray(p.daysOfWeek) && p.daysOfWeek.includes(dayOfWeek))
       .map((p) => p.id);
   }
@@ -656,7 +656,7 @@ export class Store {
       createdAt: existing.createdAt,
       updatedAt: new Date().toISOString(),
     };
-    // Already-fired minutes remain consumed even when an earlier time is added.
+    // Already-fired seconds remain consumed even when an earlier time is added.
     return updated;
   }
 
