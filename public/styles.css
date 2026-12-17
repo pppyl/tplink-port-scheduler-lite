@@ -2306,9 +2306,9 @@ a.net-address:hover { text-decoration: underline; }
   font-size: 12px;
 }
 
-.log-before { color: var(--text-secondary); }
+.log-target { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 .log-arrow { color: var(--text-muted); }
-.log-rate .pill { flex: none; }
+.log-rate .pill { min-width: 0; }
 
 @container (max-width: 1220px) {
   .log-table { --cell-pad: 8px; }
@@ -2361,7 +2361,7 @@ a.net-address:hover { text-decoration: underline; }
   .log-detail .policy-rate-group + .policy-rate-group { padding-top: 8px; }
 }
 
-@container (min-width: 355px) and (max-width: 600px) {
+@container (min-width: 440px) and (max-width: 600px) {
   .log-detail .policy-rates:not(.rate-head) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 

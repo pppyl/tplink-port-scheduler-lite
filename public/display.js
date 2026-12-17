@@ -57,14 +57,21 @@ export function groupLogChanges(changes, log = {}) {
   }));
 }
 
+function logRateText(value) {
+  return value == null ? '—' : value === 0 ? '不限速' : `${value} Mbps`;
+}
+
+function logRatePill(value, keep = false) {
+  const mode = keep || value == null ? 'keep' : value === 0 ? 'unlimited' : 'limit';
+  return `<span class="pill pill-${mode}">${keep ? '保持不变' : logRateText(value)}</span>`;
+}
+
 function renderLogRate({ previous, target, keep }, direction) {
-  const rate = (value) => value == null ? '—' : value === 0 ? '不限速' : `${value} Mbps`;
-  const title = `${direction} ${rate(previous)} → ${rate(target)}`;
-  const mode = keep || target == null ? 'keep' : target === 0 ? 'unlimited' : 'limit';
-  const to = `<span class="pill pill-${mode}">${keep ? '保持不变' : rate(target)}</span>`;
-  const from = previous === target ? '' :
-    `<span class="log-before">${rate(previous)}</span><span class="log-arrow">→</span>`;
-  return `<div class="log-rate" title="${title}" aria-label="${title}" role="group">${from}${to}</div>`;
+  const title = `${direction} ${logRateText(previous)} → ${logRateText(target)}`;
+  const to = logRatePill(target, keep);
+  const content = previous === target ? to :
+    `${logRatePill(previous)}<span class="log-target"><span class="log-arrow">→</span>${to}</span>`;
+  return `<div class="log-rate" title="${title}" aria-label="${title}" role="group">${content}</div>`;
 }
 
 export function renderLogChanges(changes, log = {}) {
